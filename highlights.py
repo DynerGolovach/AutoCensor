@@ -9,7 +9,7 @@ import tempfile
 import urllib.error
 import urllib.request
 import wave
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -33,6 +33,7 @@ class Analysis:
     volume: list
     motion: list
     health: list
+    hud: list = field(default_factory=list)
 
 
 def check(cancel):
@@ -59,36 +60,63 @@ def duration(path):
         return media.duration / av.time_base
 
 
+def _hud(rgb):
+    """Замеры для стандартного HUD 16:9, два раза в секунду."""
+    # Сравниваем цифры счёта и личной статистики, а не яркость фона.
+    score = rgb[4:9, np.r_[291:301,339:349], 1]
+    kda = rgb[21:26,26:49,1]
+    def digits(area):
+        return np.packbits(area > area.min(axis=0)+65).tolist()
+    face = rgb[314:350,181:217].reshape(3,12,3,12,3).mean(axis=(1,3))
+    # Красная полоска с синей маной под ней отличает героя от крипа.
+    r,g,b = rgb[28:288,70:570].transpose(2,0,1)
+    red = (r>125) & (g<68) & (b<65)
+    blue = (b>95) & (b>g+43) & (b>r+45)
+    bar = red[:-3] & (blue[2:-1] | blue[3:])
+    enemy = (bar[:,:-9] & bar[:,3:-6] & bar[:,6:-3] & bar[:,9:]).any()
+    # Анимация доната над героем: золотистая шапка и оранжевая сумма.
+    r,g,b = rgb[15:103,268:372].transpose(2,0,1)
+    gold = (r>160) & (r>g+25) & (g>b+45) & (g>80)
+    alert = gold[:57].mean()>.26 and gold[59:].sum()>20
+    return [int(enemy),int(alert),*face.astype(int).ravel().tolist(),*digits(score),*digits(kda)]
+
+
 def _visual(source, start, length, cancel):
-    """Два малых кадра/с. Смотрим центр экрана и зелёную полосу здоровья в HUD."""
+    """Два уменьшенных кадра/с, без хранения видеоряда."""
     command = [core.find_tool("ffmpeg"), "-nostdin", "-loglevel", "error", "-ss", str(start),
                "-threads", "3", "-i", str(source), "-t", str(length), "-an", "-sn",
-               "-vf", "fps=2,scale=256:144:flags=fast_bilinear", "-pix_fmt", "rgb24",
+               "-vf", "fps=2,scale=640:360:flags=bilinear", "-pix_fmt", "rgb24",
                "-f", "rawvideo", "pipe:1"]
-    motion, health = [], []
+    motion, health, hud = [], [], []
     prev = None
     with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                           **core._popen_kwargs()) as proc:
         try:
             while True:
                 check(cancel)
-                raw = proc.stdout.read(256*144*3)
-                if len(raw) != 256*144*3:
+                raw = proc.stdout.read(640*360*3)
+                if len(raw) != 640*360*3:
                     break
-                rgb = np.frombuffer(raw, np.uint8).reshape(144, 256, 3).astype(np.int16)
-                center = rgb[20:111, 55:201, :]
+                rgb = np.frombuffer(raw, np.uint8).reshape(360,640,3).astype(np.int16)
+                hud.append(_hud(rgb))
+                center = rgb[50:278:3,138:502:3,:].copy()
                 change = 0 if prev is None else float(np.mean(abs(center-prev)))
                 prev = center
-                r, g, b = rgb[130:140, 99:163].transpose(2, 0, 1)
+                r, g, b = rgb[340:347,238:375].transpose(2, 0, 1)
                 hp = ((g > r+16) & (g > b+22) & (g > 74)).sum(axis=1).max()
                 motion.append(round(change, 2))
-                health.append(int(hp))
+                health.append(round(int(hp)*.4))
         finally:
+            proc.stdout.close()
             if proc.poll() is None and cancel.is_set():
                 proc.kill()
         if proc.wait():
             raise core.ProcessingError("Не удалось прочитать кадры видео.")
-    return motion, health
+    frames = round(length*2)
+    for values,empty in ((motion,0),(health,0),(hud,[0]*57)):
+        del values[frames:]
+        values.extend([values[-1] if values else empty]*(frames-len(values)))
+    return motion, health, hud
 
 
 def _speech(model, path, offset, cancel, progress):
@@ -130,10 +158,14 @@ def analyze(source, folder, model_size, device, cancel, progress, log):
             path = cache / f"{offset}.json"
             if path.exists():
                 part = json.loads(path.read_text(encoding="utf-8"))
+                if "hud" not in part:
+                    progress(offset/total,"Обновляю анализ боёв и донатов")
+                    part["motion"],part["health"],part["hud"] = _visual(source,offset,length,cancel)
+                    _save_json(path,part)
                 progress((offset+length)/total, "Загружаю готовый анализ")
             else:
                 progress(offset/total, f"Движение и здоровье героя · {core.format_timecode(offset)}")
-                motion, hp = _visual(source, offset, length, cancel)
+                motion, hp, hud = _visual(source, offset, length, cancel)
                 # Перекрытие сохраняет слова на границе блоков.
                 left = max(0, offset-2)
                 core.run_ffmpeg(ffmpeg, ["-y", "-ss", str(left), "-i", str(source),
@@ -167,9 +199,9 @@ def analyze(source, folder, model_size, device, cancel, progress, log):
                     model, runtime = core._load_model(model_size, core.resolve_runtime("cpu"), log)
                     words = _speech(model, wav, left, cancel, report)
                 words = [w for w in words if offset <= (w[0]+w[1])/2 < offset+length]
-                part = dict(words=words, motion=motion, health=hp, volume=volume)
+                part = dict(words=words, motion=motion, health=hp, volume=volume,hud=hud)
                 _save_json(path, part)
-            for name in ("words", "volume", "motion", "health"):
+            for name in ("words", "volume", "motion", "health","hud"):
                 getattr(analysis, name).extend(part[name])
     return analysis, cache
 
@@ -180,7 +212,37 @@ def _strength(values):
     return np.clip((data-low)/max(5, high-low), 0, 1)
 
 
-def features(analysis):
+def _around(mask,before,after):
+    result = np.zeros(len(mask),bool)
+    for i in np.flatnonzero(mask):
+        result[max(0,i-before):i+after+1] = True
+    return result
+
+
+def _hud_events(rows,n):
+    data = np.zeros((2*n,57),np.uint8)
+    if not len(rows):
+        return (np.ones(2*n,bool), *[np.zeros(n,bool) for _ in range(3)])
+    data[:len(rows)] = rows[:2*n]
+    face = data[:,2:29].astype(float)
+    # Портрет основного героя — преобладающий в записи. Отсекаем также
+    # полсекунды до и после клика по чужому герою.
+    own = np.mean(abs(face-np.median(face,axis=0)),axis=1)<24
+    own = ~_around(~own,1,1)
+    enemy = data[:,0].reshape(n,2).any(axis=1)
+    alert = data[:,1].reshape(n,2).any(axis=1)
+    alert &= np.r_[alert[1:],False] | np.r_[False,alert[:-1]]
+    digits = np.unpackbits(data[:,29:],axis=1).astype(float)
+    # Смена командного счёта должна совпасть с изменением личного К/С/П.
+    change = np.zeros(2*n,bool)
+    if n>=4:
+        diff = abs(digits[4:-1]+digits[5:]-digits[:-5]-digits[1:-4])
+        change[2:-3] = (((diff[:,:104]==2).sum(axis=1)>=4) &
+                        ((diff[:,104:]==2).sum(axis=1)>=3))
+    return own,enemy,alert,change.reshape(n,2).any(axis=1)
+
+
+def features(analysis,details=False):
     """Секундные оценки, а не утверждения о конкретных событиях матча."""
     n = len(analysis.volume)
     motion = np.zeros(n*2)
@@ -189,7 +251,8 @@ def features(analysis):
     hp[:len(analysis.health)] = analysis.health[:n*2]
     action = _strength(motion.reshape(-1, 2).mean(axis=1))
     # Полностью пропавшая полоса бывает и при смене камеры или открытии меню.
-    loss = np.maximum(0, hp[:-1]-hp[1:]) * (hp[1:] >= 2)
+    own,enemy,alert,kill = _hud_events(analysis.hud,n)
+    loss = np.maximum(0, hp[:-1]-hp[1:]) * (hp[1:] >= 2) * own[1:] * own[:-1]
     damage = np.clip(np.r_[0, loss].reshape(-1, 2).sum(axis=1)/6, 0, 1)
     voice = np.zeros(n)
     emotion = np.zeros(n)
@@ -202,20 +265,24 @@ def features(analysis):
         token = core.normalize_text(text)
         if re.match(r"ахах|хах|смешн|пипец|капец|жесть|охрен|пизд|бля|еба|серьезно|прикин|черт|офиг|сдох", token):
             emotion[i] = 1
-        if re.match(r"дерем|дерись|прыгаю|убива|спас|помог|бью|стан|байбек|трон|рошан|ульт|рампаг|бкб|давай|беги", token):
+        if re.match(r"дерем|дерись|прыгаю|убива|спас(?!иб)|помог|бью|стан|байбек|трон|рошан|ульт|рампаг|бкб|давай|беги", token):
             fight[i] = 1
+        if re.match(r"донат|задонат|рубл(ей|я|ь)|озвучк",token):
+            alert[i] = True
     loud = _strength(analysis.volume)
     # Одиночная смена камеры или открытие магазина не должны склеить всю катку.
     sustained = np.convolve((action > .60).astype(int), np.ones(min(4,n)), mode="same") >= 2
-    combat = (damage >= .65) | ((action > .65) & ((sustained & (loud > .65)) |
-                                                (fight > 0) | (damage > .15)))
-    # Склеиваем соседние всплески, захватывая заход и реакцию после драки.
-    protected = np.zeros(n, bool)
-    for i in np.flatnonzero(combat):
-        protected[max(0,i-6):i+8] = True
-    scores = (voice*17 + loud*15 + action*14 + emotion*36 + fight*15 +
-              damage*38 + protected*21 + (loud*voice)*8)
-    return scores, protected, damage, emotion, texts
+    nearby = _around(enemy,2,2)
+    hit = (damage>=.5) & (nearby | (sustained & (action>.55)) | (fight>0))
+    combat = hit | (nearby & sustained & (loud>.55)) | (kill & _around(nearby | hit,4,4))
+    combat |= sustained & (action>.65) & (loud>.85) & (voice==0)
+    battle = _around(combat,5,6) | _around(kill & combat,9,5)
+    donation = _around(alert,3,9)
+    protected = battle | donation
+    scores = (voice*21 + loud*10 + action*6 + emotion*(13+18*loud) + fight*12 +
+              damage*hit*22 + battle*29 + combat*25 + donation*32 + alert*18 + loud*voice*9)
+    result = scores, protected, damage, emotion, texts
+    return (*result,combat,alert,kill) if details else result
 
 
 GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent"
@@ -288,7 +355,7 @@ def gemini_scores(texts, cache, api_key, cancel, log):
 
 
 def select_clips(analysis, target, shorts_length, cache, api_key, cancel, log):
-    scores, protected, damage, emotion, texts = features(analysis)
+    scores, protected, damage, emotion, texts, combat, alerts, kills = features(analysis,True)
     n = len(scores)
     boosts = {}
     if api_key:
@@ -319,24 +386,32 @@ def select_clips(analysis, target, shorts_length, cache, api_key, cancel, log):
     cost += protected*80
     start = 0
     while start < n:
-        end = min(start+24, n)
-        if end < n:
+        end = min(start+16, n)
+        # Не присоединяем длинный фарм к началу боя или уведомления.
+        upcoming = np.flatnonzero(protected[start:end])
+        if len(upcoming) and upcoming[0]>=7 and start+upcoming[0]<n-10:
+            end = start+int(upcoming[0])
+        elif end < n:
             # Не делим цепочку боевых событий, пока не закончилась активность.
             while end < min(start+75,n) and protected[end-1] and protected[end]:
                 end += 1
             if end < n:
-                left_limit = max(start+14,end-7)
+                left_limit = max(start+7,end-9)
                 end = min(range(left_limit,min(n,end+8)),key=lambda i:cost[i]+abs(i-end)*1.5)
             if n-end < 10:
                 end = n
         window = scores[start:end]
-        rating = min(100, round(float(window.mean()*.75+window.max()*.45)))
+        rating = min(79, round(float(window.mean()*.88+window.max()*.45)))
         reason = "Речь и игра"
-        if damage[start:end].max() >= .65:
-            reason = "Возможный урон герою"
-            rating = max(84, rating)
-        elif protected[start:end].any():
-            reason = "Возможный файт"
+        hits = int(combat[start:end].sum())
+        if alerts[start:end].any():
+            reason = "Донат и реакция"
+            rating = 98
+        elif hits:
+            involved = (kills[start:end] & combat[start:end]).any()
+            reason = "Участие в бою" if involved else "Возможный файт"
+            repeated = ((damage[start:end]>=.5) & combat[start:end]).sum()>=2
+            rating = min(97,60+min(15,hits*3)+int(window.mean()/7)+12*int(involved)+17*int(repeated))
         elif emotion[start:end].any():
             reason = "Эмоциональная реплика"
         elif start == 0:
@@ -344,17 +419,17 @@ def select_clips(analysis, target, shorts_length, cache, api_key, cancel, log):
         elif end == n:
             reason = "Финал"
         hints = [v for i,v in boosts.items() if start <= i < end]
-        if hints:
+        if hints and not (hits or alerts[start:end].any()):
             reason = "AI · "+max(hints)[1]
         if start == 0 or end == n:
-            rating = max(70, rating)
+            rating = max(96 if target>=180 else 62, rating)
         left = max(0, boundary(start,-1))
         right = min(analysis.duration, boundary(end,1))
         clips.append(Clip(left,right,rating,reason,False))
         start = end
     used = 0
     for c in sorted(clips,key=lambda c:-c.score):
-        if used >= target:
+        if used >= target or c.score<28:
             break
         c.selected = True
         used += c.end-c.start
@@ -395,14 +470,30 @@ def montage_ranges(clips, words, protected, pause):
     if not pause:
         return spans
     gaps = []
-    for (_,end,_),(start,_,_) in zip(words, words[1:]):
-        if pause <= start-end <= 10 and not protected[int(end):int(start)+1].any():
-            gaps.append((end+.17,start-.15))
+    end = 0.
+    for start,finish,_ in words:
+        if end and start-end >= pause:
+            # Разрезаем только свободные части паузы, оставляя запас перед боем.
+            left = end
+            for i in np.flatnonzero(protected[int(end):int(np.ceil(start))])+int(end):
+                if i-2-left >= pause:
+                    gaps.append((left+.17,float(i)-2.15))
+                left = i+2
+            if start-left >= pause:
+                gaps.append((left+.17,start-.15))
+        end = max(end,finish)
     result = []
     for begin,finish in spans:
+        original = begin
+        previous = len(result)
         for a,b in gaps:
-            if begin+.25 < a < b < finish-.25:
+            if b<=begin or a>=finish or (a<=begin and b>=finish):
+                continue
+            if a>begin+.08:
                 result.append((begin,a))
-                begin = b
-        result.append((begin,finish))
+            begin = max(begin,b)
+        if finish>begin+.08:
+            result.append((begin,finish))
+        elif len(result)==previous:
+            result.append((original,finish))
     return result

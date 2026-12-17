@@ -13,15 +13,10 @@ import censor_core as core
 
 
 def dialog(app,title):
-    win = tk.Toplevel(app,bg="#161616",padx=14,pady=12)
-    win.title(title)
-    win.transient(app)
-    win.grab_set()
-    win.geometry(f"+{app.winfo_rootx()+45}+{app.winfo_rooty()+20}")
+    win = tk.Frame(app.nav.host,bg="#161616",padx=14,pady=12)
     def close():
         win.destroy()
-        app.grab_set()
-    win.protocol("WM_DELETE_WINDOW",close)
+    app.nav.open_panel(win,title,close)
     return win,close
 
 

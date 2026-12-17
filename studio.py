@@ -24,12 +24,11 @@ def stamp(seconds):
     return core.format_timecode(ms//1000) + f".{ms%1000:03d}"
 
 
-class Studio(tk.Toplevel):
+class Studio(tk.Frame):
     def __init__(self, app):
-        super().__init__(app.root)
-        self.withdraw()
-        self.title("AutoCensor   /   Монтаж Dota 2")
-        self.configure(bg=BG, padx=16, pady=14)
+        self.nav = app.nav
+        super().__init__(self.nav.host)
+        self.configure(bg=BG, padx=16, pady=6 if self.winfo_screenheight()<=800 else 14)
         self.accent = app.settings.accent
         self.busy = False
         self.events = queue.Queue()
@@ -51,7 +50,7 @@ class Studio(tk.Toplevel):
         self.minutes = tk.StringVar(self, "18")
         self.count = tk.StringVar(self, "5")
         self.length = tk.StringVar(self, "45")
-        self.pause = tk.StringVar(self, "1.5")
+        self.pause = tk.StringVar(self, "0.85")
         self.censor = tk.BooleanVar(self, True)
         self.key = tk.StringVar(self)
         self.status = tk.StringVar(self, "Выбери запись одной катки")
@@ -66,15 +65,6 @@ class Studio(tk.Toplevel):
         self._layout()
         if self.source.get():
             self.set_source(Path(self.source.get()))
-        self.update_idletasks()
-        w = min(1160,self.winfo_screenwidth()-24)
-        h = min(max(740,self.winfo_reqheight()),self.winfo_screenheight()-78)
-        self.geometry(f"{w}x{h}+{max(0,(self.winfo_screenwidth()-w)//2)}+{max(0,(self.winfo_screenheight()-h)//2-15)}")
-        self.minsize(min(990,w), min(660,h))
-        self.protocol("WM_DELETE_WINDOW", self.close)
-        self.deiconify()
-        self.grab_set()
-        self.focus_set()
         self.after(80,self.poll)
 
     def label(self, parent, text, title=False, **kw):
@@ -310,10 +300,7 @@ class Studio(tk.Toplevel):
         self.run("Подготавливаю кадр…",capture,display if chat else self._camera_picker)
 
     def _camera_picker(self,image):
-        dlg = tk.Toplevel(self,bg=CARD,padx=12,pady=12)
-        dlg.title("Веб-камера для Shorts")
-        dlg.transient(self)
-        dlg.grab_set()
+        dlg = tk.Frame(self.nav.host,bg=CARD,padx=12,pady=12)
         self.label(dlg,"Выдели мышкой область веб-камеры",True).pack(fill="x",pady=6)
         w,h = image.size
         canvas = tk.Canvas(dlg,width=w,height=h,highlightthickness=0,cursor="crosshair")
@@ -329,7 +316,6 @@ class Studio(tk.Toplevel):
             canvas.coords(rectangle,x,y,max(0,min(w,event.x)),max(0,min(h,event.y)))
         def close():
             dlg.destroy()
-            self.grab_set()
             self.status.set("Настройки кадра Shorts")
         def accept(clear=False):
             a,b,c,d = canvas.coords(rectangle)
@@ -345,16 +331,13 @@ class Studio(tk.Toplevel):
             canvas.coords(rectangle,event.x,event.y,event.x,event.y)
         canvas.bind("<Button-1>",press)
         canvas.bind("<B1-Motion>",drag)
-        dlg.protocol("WM_DELETE_WINDOW",close)
+        self.nav.open_panel(dlg,"Веб-камера для Shorts",close)
         ttk.Button(dlg,text="Без веб-камеры",command=lambda:accept(True)).pack(side="left",pady=8)
         ttk.Button(dlg,text="Применить",style="Accent.TButton",command=accept).pack(side="right",pady=8)
 
     def twitch(self,initial=""):
-        dialog = tk.Toplevel(self,bg=CARD,padx=18,pady=16)
-        dialog.title("Twitch  /  Запись трансляции")
-        dialog.transient(self)
-        dialog.geometry(f"590x450+{self.winfo_rootx()+70}+{self.winfo_rooty()+65}")
-        dialog.grab_set()
+        dialog = tk.Frame(self.nav.host,bg=CARD,padx=18,pady=16,width=590,height=450)
+        dialog.pack_propagate(False)
         link = tk.StringVar(dialog,initial)
         quality = tk.StringVar(dialog)
         begin = tk.StringVar(dialog,"00:00:00")
@@ -369,8 +352,7 @@ class Studio(tk.Toplevel):
         info, inbox = {},queue.Queue()
         def close():
             dialog.destroy()
-            self.grab_set()
-        dialog.protocol("WM_DELETE_WINDOW",close)
+        self.nav.open_panel(dialog,"Twitch  /  Запись трансляции",close)
         def receive():
             if inbox.empty():
                 dialog.after(100,receive)
@@ -719,11 +701,3 @@ class Studio(tk.Toplevel):
     def stop_job(self):
         self.cancel.set()
         self.status.set("Завершаю текущий шаг…")
-
-    def close(self):
-        if self.busy:
-            self.stop_job()
-            return
-        if self.key_timer:
-            self.after_cancel(self.key_timer)
-        self.destroy()

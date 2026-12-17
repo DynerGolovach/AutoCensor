@@ -131,11 +131,9 @@ def check_preview(path):
     return lines
 
 
-class Player(tk.Toplevel):
+class Player(tk.Frame):
     def __init__(self,parent,path,original,spans,muted,vertical,webcam,chat=None):
-        super().__init__(parent,bg="#101010",padx=12,pady=12)
-        self.title("AutoCensor  /  Просмотр момента")
-        self.transient(parent)
+        super().__init__(parent.nav.host,bg="#101010",padx=12,pady=12)
         self.path,self.original,self.edited = path,[original],spans
         self.muted,self.vertical,self.webcam = muted,vertical,webcam
         self.chat = chat
@@ -145,9 +143,6 @@ class Player(tk.Toplevel):
         self.dragging = False
         self.position = 0.
         self.events = queue.Queue()
-        h = min(640 if vertical else 440,self.winfo_screenheight()-225)
-        self.geometry(f"760x{h+128}")
-        self.minsize(590,360)
         controls = tk.Frame(self,bg="#101010")
         controls.pack(side="bottom",fill="x",pady=(8,0))
         self.play = ttk.Button(controls,command=self.toggle,style="Accent.TButton")
@@ -169,11 +164,8 @@ class Player(tk.Toplevel):
         self.canvas = tk.Canvas(self,bg="black",highlightthickness=0)
         self.canvas.pack(fill="both",expand=True)
         self.picture = self.canvas.create_image(0,0)
-        self.bind("<Escape>",lambda _:self.close())
         self.bind("<space>",lambda _:self.toggle())
-        self.protocol("WM_DELETE_WINDOW",self.close)
-        self.grab_set()
-        self.focus_set()
+        parent.nav.open_panel(self,"Монтаж   /   Просмотр момента",self.close,center=False)
         self.restart()
         self.tick()
 
@@ -255,5 +247,4 @@ class Player(tk.Toplevel):
     def close(self):
         self.pause()
         self.after_cancel(self.job)
-        self.master.grab_set()
         self.destroy()

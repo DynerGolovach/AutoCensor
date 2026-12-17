@@ -35,6 +35,31 @@ class GeminiTests(unittest.TestCase):
 
 
 class EditingTests(unittest.TestCase):
+    def test_switching_portrait_and_hp_does_not_make_a_fight(self):
+        data = Analysis(60,[],[10]*60,[0]*120,[48]*120,[[0]*57 for _ in range(120)])
+        data.motion[58:64] = [70]*6
+        data.health[60:64] = [8]*4
+        for row in data.hud[60:64]:
+            row[2:29] = [150]*27
+        _,protected,damage,*_ = features(data)
+        self.assertFalse(damage.any())
+        self.assertFalse(protected.any())
+
+    def test_visual_donation_during_farm(self):
+        data = Analysis(90,[],[10]*90,[1]*180,[50]*180,[[0]*57 for _ in range(180)])
+        for row in data.hud[80:90]:
+            row[1] = 1
+        clips,_,protected = select_clips(data,15,20,Path("."),"",threading.Event(),print)
+        self.assertTrue(any(c.selected and c.start<=40 and c.end>=48 for c in clips))
+        self.assertTrue(protected[40:49].all())
+
+    def test_long_pause_cut_on_both_sides_of_fight(self):
+        protected = np.zeros(40,bool)
+        protected[14:22] = True
+        cuts = montage_ranges([Clip(0,40,0,"")],[(0,2,"до"),(37,39,"после")],protected,.85)
+        self.assertTrue(any(a<=14 and b>=22 for a,b in cuts))
+        self.assertLess(sum(b-a for a,b in cuts),20)
+
     def test_monologue_keeps_breath_and_protects_silent_fight(self):
         words = [(0,2,"Начало"), (7,9,"Вторая"), (14,16,"Финал")]
         protected = np.zeros(16, bool)

@@ -13,6 +13,7 @@ from tkinter import colorchooser, filedialog, messagebox, ttk
 from PIL import Image, ImageOps, ImageTk
 
 from intro_ui import portrait
+from navigation import round_buttons
 from winter_ui import palette
 
 
@@ -82,18 +83,13 @@ class Appearance:
             pending.replace(path)
 
 
-class AppearanceDialog(tk.Toplevel):
+class AppearanceDialog(tk.Frame):
     def __init__(self, parent, settings, apply):
         super().__init__(parent)
-        self.withdraw()
-        self.transient(parent)
-        self.title("Оформление AutoCensor")
-        self.resizable(False, False)
         self.apply = apply
         self.photo = settings.photo
         self.accent = settings.accent
         self.configure(bg="#161616", padx=22, pady=18)
-        self.bind("<Escape>", lambda _: self.destroy())
         self.columnconfigure(0, weight=1)
         self.columnconfigure(1, weight=1)
 
@@ -117,8 +113,12 @@ class AppearanceDialog(tk.Toplevel):
         row.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(0, 14))
         self.swatches = {}
         for color in COLORS:
-            btn = tk.Button(row, width=3, relief="flat", bg=color, activebackground=color,
-                            cursor="hand2", font=("Segoe UI Symbol", 11), bd=0,
+            style = ttk.Style(self)
+            name = f"Color{len(self.swatches)}.TButton"
+            style.configure(name,padding=4,foreground="#111111")
+            style.map(name,foreground=[("active","#111111")])
+            round_buttons(self.winfo_toplevel(),style,name,[color]*4)
+            btn = ttk.Button(row, width=3, style=name,cursor="hand2",
                             command=lambda c=color: self.set_color(c))
             btn.pack(side="left", padx=(0, 8))
             self.swatches[color] = btn
@@ -135,17 +135,9 @@ class AppearanceDialog(tk.Toplevel):
                                row=5+i//2, column=i%2, sticky="ew")
         ttk.Button(self, text="Отмена", command=self.destroy).grid(
             row=7, column=0, sticky="ew", padx=(0, 5), pady=(18, 0))
-        self.save_btn = tk.Button(self, text="Сохранить", command=self.commit, relief="flat",
-                                  font=("Segoe UI Semibold", 10), cursor="hand2", pady=6)
+        self.save_btn = ttk.Button(self,text="Сохранить",command=self.commit,style="Accent.TButton")
         self.save_btn.grid(row=7, column=1, sticky="ew", padx=(5, 0), pady=(18, 0))
         self.set_photo(self.photo)
-        self.update_idletasks()
-        x = parent.winfo_rootx() + (parent.winfo_width()-self.winfo_reqwidth())//2
-        y = parent.winfo_rooty() + (parent.winfo_height()-self.winfo_reqheight())//2
-        self.geometry(f"+{max(0,x)}+{max(0,y)}")
-        self.deiconify()
-        self.grab_set()
-        self.focus_set()
 
     def choose_photo(self):
         path = filedialog.askopenfilename(parent=self, title="Выберите фотографию",
@@ -173,7 +165,6 @@ class AppearanceDialog(tk.Toplevel):
         for shade, btn in self.swatches.items():
             btn.configure(text="✓" if shade == color else "")
         self.custom.configure(text="Свой цвет…" if color in COLORS else color.upper())
-        self.save_btn.configure(bg=color, activebackground=color)
         c = self.preview
         c.delete("all")
         c.create_image(469, 0, image=self.thumb, anchor="ne")

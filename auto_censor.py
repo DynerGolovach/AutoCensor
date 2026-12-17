@@ -29,6 +29,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS","1")
 from winter_ui import Lights, Snow, palette
 from intro_ui import Intro, portrait
 from studio import Studio
+from navigation import Navigation, round_buttons
 from appearance import Appearance, AppearanceDialog
 from PIL import ImageTk
 
@@ -171,6 +172,7 @@ class AutoCensorApp:
             except (OSError, AttributeError):
                 pass
         self.lights = Lights(root)
+        self.nav = Navigation(self,BG)
         self._build_ui()
         self._refresh_appearance()
         self._refresh_dictionary_info()
@@ -180,9 +182,9 @@ class AutoCensorApp:
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._center_window()
-        self.root.bind("<Control-o>", lambda _: self.browse_btn.invoke())
-        self.root.bind("<Control-Return>", lambda _: self.start_btn.invoke())
-        self.root.bind("<Control-Shift-S>", lambda _: self._save_as())
+        for key,action in (("<Control-o>",self.browse_btn.invoke),("<Control-Return>",self.start_btn.invoke),
+                           ("<Control-Shift-S>",self._save_as)):
+            self.root.bind(key,lambda _,fn=action:fn() if self.nav.current is self.nav.home else None)
         self.root.after(20, self._animate)
         self.root.after(100, self._poll_queue)
 
@@ -304,6 +306,10 @@ class AutoCensorApp:
             font=FONT_SMALL,
         )
         style.map("Treeview.Heading", background=[("active", BORDER)])
+        style.configure("Nav.TButton",padding=(12,5),font=FONT_BOLD)
+        round_buttons(self.root,style,"TButton",("#292929",self.tones[4],self.tones[7],"#1b1b1b"))
+        round_buttons(self.root,style,"Accent.TButton",(accent,hover,self.tones[17],PANEL))
+        round_buttons(self.root,style,"Danger.TButton",(DANGER_BG,"#48202b","#572131","#1b151a"))
 
     # ------------------------------------------------------------------
     # Разметка
@@ -317,7 +323,7 @@ class AutoCensorApp:
         x = max(0, (screen_w - width) // 2)
         y = max(0, (screen_h - height) // 2 - 12)
         self.root.geometry(f"{width}x{height}+{x}+{y}")
-        self.root.minsize(min(width, 940), min(height, self.root.winfo_reqheight()))
+        self.root.minsize(min(width, 1050), min(height, max(720,self.root.winfo_reqheight())))
 
     def _card(self, parent: tk.Misc) -> tk.Frame:
         return self.lights.card(tk.Frame(
@@ -335,8 +341,7 @@ class AutoCensorApp:
         return line
 
     def _build_ui(self) -> None:
-        outer = tk.Frame(self.root, bg=BG, padx=22, pady=10)
-        outer.pack(fill="both", expand=True)
+        outer = self.nav.home
         outer.grid_columnconfigure(0, weight=0, minsize=360)
         outer.grid_columnconfigure(1, weight=1)
         outer.grid_rowconfigure(1, weight=1)
@@ -587,12 +592,21 @@ class AutoCensorApp:
         self._apply_appearance(replace(self.settings, effects=not self.effects))
 
     def _open_studio(self):
-        if not self.processing:
-            window = Studio(self)
-            self.root.wait_window(window)
+        if self.processing or self.nav.current is not self.nav.home:
+            return
+        if self.nav.studio is None:
+            self.nav.studio = Studio(self)
+        studio = self.nav.studio
+        studio.model,studio.device = self.model_var.get(),self.device_var.get()
+        source = self.source_var.get()
+        if source and source!=studio.source.get() and source!=getattr(self,"last_source",""):
+            if not studio.analysis or messagebox.askyesno("Монтаж","Заменить текущий монтаж новым видео?"):
+                studio.set_source(Path(source))
+        self.last_source = source
+        self.nav.show(studio)
 
     def _open_appearance(self):
-        AppearanceDialog(self.root, self.settings, self._apply_appearance)
+        self.nav.open_panel(AppearanceDialog(self.nav.host,self.settings,self._apply_appearance),"Оформление")
 
     def _apply_appearance(self, settings):
         try:
@@ -604,6 +618,16 @@ class AutoCensorApp:
         self.settings = settings
         if settings.accent != previous.accent:
             self._build_style()
+            studio = self.nav.studio
+            if studio:
+                studio.accent = settings.accent
+                widgets = [studio]
+                while widgets:
+                    widget = widgets.pop()
+                    widgets.extend(widget.winfo_children())
+                    if isinstance(widget,tk.Label) and widget["fg"]==previous.accent:
+                        widget.configure(fg=settings.accent)
+                studio.draw()
         self._refresh_appearance(settings.photo != previous.photo)
         return True
 
@@ -661,7 +685,7 @@ class AutoCensorApp:
     def _animate(self) -> None:
         if self.closing:
             return
-        if not self.root.winfo_viewable():
+        if not self.nav.home.winfo_viewable():
             self.root.after(300, self._animate)
             return
         now = time.monotonic()
@@ -1218,6 +1242,12 @@ class AutoCensorApp:
         self.log_text.configure(state="disabled")
 
     def _on_close(self) -> None:
+        if self.nav.studio and self.nav.studio.busy:
+            if messagebox.askyesno("Монтаж","Остановить текущую задачу?"):
+                self.nav.studio.stop_job()
+            return
+        if self.nav.panel is not None:
+            self.nav.back()
         if self.processing:
             answer = messagebox.askyesno(
                 "Идёт обработка",
