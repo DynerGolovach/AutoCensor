@@ -3,7 +3,12 @@ import bisect
 import json
 import re
 import urllib.request
+import os
+import zlib
+from functools import lru_cache
 from pathlib import Path
+
+from PIL import ImageFont
 
 from highlights import check, _save_json
 
@@ -89,6 +94,87 @@ def _clean(text):
     return " ".join(re.sub(r"[{}\\]","",text).split())
 
 
+COLORS = ("73E8FF","FF9AC6","99F5A2","FFCB70","BDA7FF","65F1CA","FF9684","FFE87A")
+
+
+def nick_color(user):
+    return COLORS[zlib.crc32(user.casefold().encode()) % len(COLORS)]
+
+
+@lru_cache(maxsize=64)
+def fonts(size):
+    folder = Path(os.environ.get("WINDIR","C:/Windows"))/"Fonts"
+    def get(bold):
+        for name in (folder/("arialbd.ttf" if bold else "arial.ttf"),
+                     "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"):
+            try:
+                return ImageFont.truetype(str(name),round(size*.93))
+            except OSError:
+                continue
+        return ImageFont.load_default(size=size)
+    return get(True),get(False)
+
+
+def geometry(size,count):
+    pad = round(size*.37)
+    step = round(size*1.43)
+    return pad,step,2*pad+step*count
+
+
+@lru_cache(maxsize=2048)
+def wrap(user,text,width,size):
+    """Строка хранит цветной фрагмент ника и белую часть сообщения."""
+    bold,regular = fonts(size)
+    limit = width-2*geometry(size,1)[0]-4
+    result = []
+    nick = _clean(user)+":"
+    line = ""
+    def split_at(word,font):
+        lo,hi = 1,len(word)
+        while lo<hi:
+            mid = (lo+hi+1)//2
+            if font.getlength(word[:mid])<=limit:
+                lo = mid
+            else:
+                hi = mid-1
+        return lo
+    while len(nick)>1 and bold.getlength(nick)>limit:
+        n = split_at(nick,bold)
+        result.append((nick[:n],""))
+        nick = nick[n:]
+    for word in _clean(text).split():
+        candidate = line+(" " if line or nick else "")+word
+        if bold.getlength(nick)+regular.getlength(candidate)<=limit:
+            line = candidate
+            continue
+        if nick or line:
+            result.append((nick,line))
+            nick = line = ""
+        while len(word)>1 and regular.getlength(word)>limit:
+            n = split_at(word,regular)
+            result.append(("",word[:n]))
+            word = word[n:]
+        line = word
+    if nick or line:
+        result.append((nick,line))
+    return tuple(result)
+
+
+def visible_lines(rows,width,size,count,at=None):
+    result = []
+    for t,user,text in reversed(rows):
+        message = [(nick_color(user),nick,body) for nick,body in wrap(user,text,width,size)]
+        if len(result)+len(message)>count:
+            if not result:
+                # Для очень длинного сообщения показываем продолжение по страницам.
+                pages = (len(message)+count-1)//count
+                page = 0 if at is None else min(pages-1,int((at-t)/min(3,12/pages)))
+                result = message[page*count:(page+1)*count]
+            break
+        result = message+result
+    return result
+
+
 def overlay(graph,chat,group,vertical,folder):
     if not chat:
         return graph
@@ -98,8 +184,8 @@ def overlay(graph,chat,group,vertical,folder):
         return graph
     w,h = (1080,1920) if vertical else (1920,1080)
     x,y,width = round(x*w),round(y*h),round(width*w)
-    step = round(size*1.25)
-    color = "00C8FF"
+    pad,step,height = geometry(size,count)
+    y = min(y,h-height)
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {w}
@@ -108,7 +194,7 @@ WrapStyle: 2
 ScaledBorderAndShadow: yes
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Chat,Arial,{size},&H00FFFFFF,&H00FFFFFF,&H50000000,&H90000000,-1,0,0,0,100,100,0,0,1,2,1,7,0,0,0,1
+Style: Chat,Arial,{size},&H00FFFFFF,&H00FFFFFF,&H40000000,&H90000000,0,0,0,0,100,100,0,0,1,1.4,1,7,0,0,0,1
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
@@ -118,15 +204,30 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         lo = bisect.bisect_left(rows,[a-12])
         hi = bisect.bisect_left(rows,[b])
         nearby = rows[lo:hi]
-        points = sorted({a,b}|{s for t,_,_ in nearby for s in (t,t+12) if a<s<b})
+        points = {a,b}
+        for t,user,text in nearby:
+            pages = max(1,(len(wrap(user,text,width,size))+count-1)//count)
+            for s in (t,t+12,*(t+i*min(3,12/pages) for i in range(1,pages))):
+                if a<s<b:
+                    points.add(s)
+        points = sorted(points)
         for left,right in zip(points,points[1:]):
             index = bisect.bisect_right(nearby,[left,chr(0x10ffff)])
             visible = [r for r in nearby[max(0,index-count):index] if r[0]+12>left]
-            for i,(_,user,text) in enumerate(reversed(visible)):
-                top = y+(count-i-1)*step
-                style = rf"{{\an7\pos({x},{top})\clip({x},{y},{x+width},{y+step*count})}}"
-                line = style+rf"{{\c&H{color}&}}{_clean(user)}: {{\c&HFFFFFF&}}"+_clean(text)[:150]
-                events.append(f"Dialogue: 0,{_time(elapsed+left-a)},{_time(elapsed+right-a)},Chat,,0,0,0,,{line}")
+            lines = visible_lines(visible,width,size,count,left+1e-6)
+            if not lines:
+                continue
+            timing = f"{_time(elapsed+left-a)},{_time(elapsed+right-a)},Chat,,0,0,0,,"
+            top = y+(count-len(lines))*step
+            box_h = len(lines)*step+2*pad
+            box = rf"{{\an7\pos({x},{top})\bord0\shad0\c&H110D0B&\alpha&H66&\p1}}m 0 0 l {width} 0 {width} {box_h} 0 {box_h}"
+            events.append("Dialogue: 0,"+timing+box)
+            for i,(rgb,nick,text) in enumerate(lines):
+                bgr = rgb[4:]+rgb[2:4]+rgb[:2]
+                baseline = top+pad+i*step+(step-size)//2
+                style = rf"{{\an7\pos({x+pad},{baseline})\b1\c&H{bgr}&}}"
+                line = style+nick+r"{\b0\c&HFFFFFF&}"+text
+                events.append("Dialogue: 1,"+timing+line)
         elapsed += b-a
     if not events:
         return graph

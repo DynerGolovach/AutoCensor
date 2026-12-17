@@ -1239,10 +1239,11 @@ def main() -> int:
         description="AutoCensor: глушение мата в видео."
     )
     parser.add_argument("--check", action="store_true", help="проверить окружение без запуска GUI")
+    parser.add_argument("--check-preview", type=Path, help="проверить воспроизведение видео")
     parser.add_argument("--prepare", action="store_true", help="создать словарь и скачать FFmpeg")
     args = parser.parse_args()
 
-    if args.check:
+    if args.check or args.check_preview:
         ensure_bad_words_file()
         lines = self_check()
         try:
@@ -1252,6 +1253,9 @@ def main() -> int:
             lines.append(f"[OK] yt-dlp {yt_dlp.version.__version__} · {TwitchVodIE.IE_NAME}")
             if find_tool("ffmpeg"):
                 encoder(threading.Event(), lines.append)
+            if args.check_preview:
+                from preview import check_preview
+                lines.extend(check_preview(args.check_preview))
         except Exception as exc:
             lines.append(f"[ERR] Монтаж: {exc}")
         if sys.stdout is None:

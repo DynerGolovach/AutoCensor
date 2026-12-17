@@ -5,7 +5,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk, filedialog, messagebox
 
-from PIL import Image, ImageTk, ImageFilter
+from PIL import Image, ImageTk, ImageFilter, ImageDraw
 
 import twitch_chat
 import video_titles
@@ -34,14 +34,18 @@ def chat_editor(app,image):
     count_text = tk.StringVar(win)
     enabled = tk.BooleanVar(win)
     rows = app.chat
+    removed = False
+    source = Path(app.source.get())
+    marker = source.parent/".autocensor"/(source.name+".chat-off")
     canvas = tk.Canvas(win,width=720,height=414,bg="#080808",highlightthickness=0,cursor="fleur")
     def import_chat():
-        nonlocal rows
+        nonlocal rows,removed
         path = filedialog.askopenfilename(parent=win,filetypes=[("Чат JSON","*.json")])
         if not path:
             return
         try:
             rows,streamer = twitch_chat.load(Path(path))
+            removed = False
             if isinstance(streamer,str) and streamer:
                 app.streamer = streamer
             enabled.set(True)
@@ -49,17 +53,33 @@ def chat_editor(app,image):
         except Exception:
             messagebox.showerror("Чат","Не удалось прочитать JSON чата.",parent=win)
     def apply():
+        try:
+            if removed and source.with_suffix(".chat.json").is_file():
+                marker.parent.mkdir(exist_ok=True)
+                marker.touch()
+            elif rows and marker.is_file():
+                marker.unlink()
+        except OSError:
+            messagebox.showwarning("Чат","Не удалось сохранить выбор для следующего открытия видео.",parent=win)
         app.layouts = layouts
         app.chat = rows
         app.chat_btn.configure(text=f"Чат · {len(rows)}" if rows else "Чат Twitch")
+        app.status.set("Чат удалён из монтажа" if removed else "Настройки чата применены")
         close()
+    def remove_chat():
+        nonlocal rows,removed
+        rows = []
+        removed = True
+        redraw()
     for i,name in enumerate(("YouTube","Shorts")):
         tk.Radiobutton(head,text=name,variable=tab,value=i,bg=win["bg"],fg="white",
                        selectcolor="#101010",command=lambda:switch()).pack(side="left")
     tk.Checkbutton(head,text="Показывать",variable=enabled,command=lambda:redraw(),
                    bg=win["bg"],fg=app.accent,selectcolor="#101010").pack(side="left",padx=8)
     ttk.Button(head,text="Загрузить JSON",command=import_chat).pack(side="right")
-    app.label(head,"",textvariable=count_text).pack(side="right",padx=10)
+    remove = ttk.Button(head,text="Удалить чат",command=remove_chat)
+    remove.pack(side="right",padx=5)
+    app.label(head,"",textvariable=count_text,width=14).pack(side="right")
     canvas.pack(pady=8)
     bar = tk.Frame(win,bg=win["bg"])
     bar.pack(fill="x")
@@ -73,7 +93,8 @@ def chat_editor(app,image):
         s.bind("<KeyRelease>",lambda _:win.after_idle(redraw))
         scales.append(s)
     ttk.Button(bar,text="Применить",style="Accent.TButton",command=apply).pack(side="right")
-    app.label(win,"Перетащи рамку мышью. Чат для другого формата настраивается на соседней вкладке.").pack(fill="x")
+    hint = tk.StringVar(win)
+    app.label(win,"",textvariable=hint).pack(fill="x")
     def redraw():
         i = tab.get()
         w,h = canvas.frame.width(),canvas.frame.height()
@@ -81,19 +102,37 @@ def chat_editor(app,image):
         _,x,y,*_ = layouts[i]
         width,size,n = [s.get() for s in scales]
         width /= 100
-        step = round(size*1.25)/(1920 if i else 1080)
-        x,y = max(0,min(1-width,x)),max(0,min(1-step*n,y))
+        rw,rh = (1080,1920) if i else (1920,1080)
+        pad,step,height = twitch_chat.geometry(size,n)
+        x,y = max(0,min(1-width,x)),max(0,min(1-height/rh,y))
         layouts[i] = [enabled.get(),x,y,width,size,n]
         canvas.delete("chat")
         a,b = x0+x*w,y0+y*h
-        canvas.create_rectangle(a,b,a+width*w,b+n*step*h,outline=app.accent if enabled.get() else "gray",
-                                width=2,fill="#0b0b0b",stipple="gray50",tags="chat")
-        count_text.set(f"{len(rows)} сообщений" if rows else "Пример чата")
-        sample = rows[:n] or [[0,"Зритель","Вот это момент!"],[1,"Dota","ХАХАХА"]][:n]
-        for j,(_,user,text) in enumerate(reversed(sample)):
-            font_size = max(5,round(step*h*.76))
-            canvas.create_text(a+2,b+(n-j-.5)*step*h,anchor="w",fill="white",
-                font=("Arial",-font_size,"bold"),text=f"{user}: {text}"[:int(width*w/font_size*1.65)],tags="chat")
+        remove.configure(state="normal" if rows else "disabled")
+        count_text.set(f"{len(rows)} сообщ." if rows else "Нет чата")
+        hint.set("«Применить» уберёт чат из YouTube и Shorts. Файл JSON останется на диске." if removed else
+                 "Перетащи рамку мышью. Чем больше строк, тем больше сообщений помещается.")
+        if removed:
+            return
+        if enabled.get():
+            sample = rows[:n] or [[0,"Зритель","Вот это момент!"],[1,"Dota","ХАХАХА"]][:n]
+            panel_w = round(width*rw)
+            lines = twitch_chat.visible_lines(sample,panel_w,size,n)
+            panel = Image.new("RGBA",(panel_w,height))
+            draw = ImageDraw.Draw(panel)
+            top = (n-len(lines))*step
+            draw.rectangle((0,top,panel_w,height),fill=(11,13,17,153))
+            bold,regular = twitch_chat.fonts(size)
+            for j,(color,nick,body) in enumerate(lines):
+                cy = top+pad+(j+.5)*step
+                draw.text((pad,cy),nick,font=bold,fill="#"+color,anchor="lm",stroke_width=1,stroke_fill="black")
+                draw.text((pad+bold.getlength(nick),cy),body,font=regular,fill="white",anchor="lm",
+                          stroke_width=1,stroke_fill="black")
+            panel = panel.resize((round(width*w),round(height*h/rh)),Image.Resampling.LANCZOS)
+            canvas.chat_image = ImageTk.PhotoImage(panel,master=win)
+            canvas.create_image(a,b,image=canvas.chat_image,anchor="nw",tags="chat")
+        canvas.create_rectangle(a,b,a+width*w,b+height*h/rh,outline=app.accent if enabled.get() else "gray",
+                                width=1,tags="chat")
     def switch():
         i = tab.get()
         active,x,y,width,size,n = layouts[i]

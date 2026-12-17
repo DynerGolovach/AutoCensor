@@ -282,7 +282,7 @@ class Studio(tk.Toplevel):
         self.streamer = self.hero = self.story = ""
         self.title_cache.clear()
         sidecar = path.with_suffix(".chat.json")
-        if sidecar.is_file():
+        if sidecar.is_file() and not (path.parent/".autocensor"/(path.name+".chat-off")).exists():
             try:
                 self.chat,streamer = twitch_chat.load(sidecar)
                 self.streamer = streamer if isinstance(streamer,str) else ""

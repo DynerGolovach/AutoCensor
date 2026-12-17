@@ -12,6 +12,23 @@ import video_titles
 
 
 class PublishingTests(unittest.TestCase):
+    def test_wrap_and_pages_keep_text(self):
+        body = "Фраза с пробелами и оченьдлиннымсловомбезпробелов " * 3
+        rows = [[0,"Зритель",body]]
+        size,width,count = 34,300,3
+        bold,normal = twitch_chat.fonts(size)
+        pad = twitch_chat.geometry(size,count)[0]
+        lines = twitch_chat.wrap("Зритель",body,width,size)
+        self.assertGreater(len(lines),count)
+        for nick,text in lines:
+            self.assertLessEqual(bold.getlength(nick)+normal.getlength(text),width-2*pad)
+        pages = (len(lines)+count-1)//count
+        seen = []
+        for i in range(pages):
+            part = twitch_chat.visible_lines(rows,width,size,count,i*min(3,12/pages)+.01)
+            seen.extend(nick+text for color,nick,text in part)
+        self.assertEqual("".join(seen).replace(" ",""),"Зритель:"+body.replace(" ",""))
+
     @patch("twitch_chat.urllib.request.urlopen")
     def test_chat_boundary_and_offset(self,send):
         def page(entries,more):

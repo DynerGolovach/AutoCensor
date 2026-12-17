@@ -15,6 +15,15 @@ import censor_core as core
 import montage
 
 
+class _LivePipe:
+    """Windows иногда сообщает, что stdout FFmpeg допускает seek. Передаём PyAV только чтение."""
+    def __init__(self, pipe):
+        self.read = pipe.read
+
+    def seekable(self):
+        return False
+
+
 def remaining(spans, position):
     for i,(a,b) in enumerate(spans):
         if position < b-a:
@@ -51,7 +60,7 @@ def stream(path, spans, muted, vertical, webcam, stop, events, chat=None):
             with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
                                   **core._popen_kwargs()) as proc:
                 try:
-                    with av.open(proc.stdout,format="nut",options={"analyzeduration":"100000",
+                    with av.open(_LivePipe(proc.stdout),format="nut",options={"analyzeduration":"100000",
                                                                  "probesize":"32768"}) as media:
                         clock = None
                         for frame in media.decode():
@@ -86,6 +95,40 @@ def stream(path, spans, muted, vertical, webcam, stop, events, chat=None):
             if stop.is_set():
                 audio.abort()
             audio.close()
+
+
+def check_preview(path):
+    """Проверка потокового декодирования в том числе в оконной сборке без консоли."""
+    from pathlib import Path
+    path = Path(path)
+    duration = montage.duration(path)
+    start = duration*.4
+    end = min(duration,start+23)
+    sidecar = path.with_suffix(".chat.json")
+    rows = twitch_chat.load(sidecar)[0] if sidecar.exists() else []
+    chat = (rows,[[True,.02,.4,.36,34,6],[True,.05,.71,.90,46,5]])
+    lines = []
+    for mode in ("Original","YouTube","Shorts"):
+        stop,events = threading.Event(),queue.Queue()
+        mid = (start+end)/2
+        spans = [(start,end)] if mode=="Original" else [(start,mid-.1),(mid+.1,end)]
+        thread = threading.Thread(target=stream,args=(path,spans,[(start,end)],mode=="Shorts",
+                                  None,stop,events,None if mode=="Original" else chat),daemon=True)
+        thread.start()
+        try:
+            frames = 0
+            while frames<8:
+                kind,data = events.get(timeout=30)
+                if kind=="frame":
+                    frames += 1
+                    shape = data[1].size
+                elif kind=="error" or kind=="end":
+                    raise ValueError(f"{mode}: {data or 'Недостаточно кадров'}")
+            lines.append(f"[OK] {mode}: {frames} frames, {shape}")
+        finally:
+            stop.set()
+            thread.join(5)
+    return lines
 
 
 class Player(tk.Toplevel):
