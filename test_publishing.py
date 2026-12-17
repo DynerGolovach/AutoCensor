@@ -1,0 +1,46 @@
+import io
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from highlights import Clip
+import twitch_chat
+import video_titles
+
+
+class PublishingTests(unittest.TestCase):
+    @patch("twitch_chat.urllib.request.urlopen")
+    def test_chat_boundary_and_offset(self,send):
+        def page(entries,more):
+            edges = [{"node":{"id":i,"contentOffsetSeconds":t,"commenter":{"displayName":"User"},
+                             "message":{"fragments":[{"text":i}]}}} for i,t in entries]
+            return io.BytesIO(json.dumps({"data":{"video":{"comments":{
+                "edges":edges,"pageInfo":{"hasNextPage":more}}}}}).encode())
+        send.side_effect = [page([("before",99),("first",100),("edge",106)],True),
+                            page([("edge",106),("other",106),("end",110)],False)]
+        rows = twitch_chat.fetch("123",100,110,threading.Event(),lambda *_:None)
+        self.assertEqual(rows,[[0,"User","first"],[6,"User","edge"],[6,"User","other"]])
+
+    def test_overlay_tracks_cuts_and_escapes_style_codes(self):
+        rows = [[1,"nick","Привет"],[5,"skip","Убрано"],[31,"name",r"{\pos(0,0)}Пример"]]
+        chat = rows,[[True,.1,.2,.4,32,4],[False,0,0,.8,45,5]]
+        with tempfile.TemporaryDirectory() as folder:
+            graph = twitch_chat.overlay("test[out]",chat,[(0,3),(30,33)],False,folder)
+            ass = (Path(folder)/"chat.ass").read_text(encoding="utf-8-sig")
+            self.assertIn("ass=filename=",graph)
+            self.assertIn("0:00:04.00,0:00:06.00",ass)
+            self.assertNotIn("Убрано",ass)
+            self.assertNotIn(r"\pos(0,0)",ass)
+            self.assertEqual(twitch_chat.overlay("test[out]",chat,[(0,3)],True,folder),"test[out]")
+
+    def test_titles_use_selected_clip(self):
+        words = [(1,2,"Где мой байбек?!"),(16,18,"Идём на Рошана!")]
+        lines = video_titles.context(words,[Clip(0,5,50,""),Clip(15,20,90,"",False)])
+        for short in (False,True):
+            titles = video_titles.local(lines,"lenagol0vach","Спектра","",short)
+            self.assertEqual(len(set(titles)),10)
+            self.assertTrue(all(len(s)<=100 and "РОШАН" not in s for s in titles))
+            self.assertTrue(any("БАЙБЕК" in s and "Головач" in s for s in titles))

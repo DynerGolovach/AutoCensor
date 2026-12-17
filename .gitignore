@@ -1,0 +1,10 @@
+# В рабочей папке также хранятся записи и персональные настройки.
+/*
+!/.gitignore
+!/*.py
+!/AutoCensor.spec
+!/README.md
+!/bad_words.txt
+!/requirements.txt
+!/intro.wav
+!/pug.jpg
