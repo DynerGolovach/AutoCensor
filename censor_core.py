@@ -1043,6 +1043,9 @@ def _load_model(
 ):
     from faster_whisper import WhisperModel
 
+    bundled = APP_DIR / "models" / model_size
+    files = ("model.bin", "config.json", "tokenizer.json", "vocabulary.txt")
+    model_path = str(bundled) if all((bundled / f).is_file() for f in files) else model_size
     kwargs = {
         "device": runtime.device,
         "compute_type": runtime.compute_type,
@@ -1053,7 +1056,7 @@ def _load_model(
 
     try:
         log_cb(f"Загружаю модель {model_size} ({runtime.label})…")
-        return WhisperModel(model_size, **kwargs), runtime
+        return WhisperModel(model_path, **kwargs), runtime
     except Exception as exc:
         if runtime.device != "cuda":
             raise
@@ -1061,7 +1064,7 @@ def _load_model(
         cpu_runtime = RuntimeChoice("cpu", "int8", "CPU · int8", "CUDA отключена после ошибки")
         kwargs.update({"device": "cpu", "compute_type": "int8"})
         kwargs["cpu_threads"] = max(1, min(8, (os.cpu_count() or 4)))
-        return WhisperModel(model_size, **kwargs), cpu_runtime
+        return WhisperModel(model_path, **kwargs), cpu_runtime
 
 
 def _transcribe_once(

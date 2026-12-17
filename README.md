@@ -1,5 +1,17 @@
 # AutoCensor — цензура и монтаж матчей Dota 2
 
+## Скачать для Windows 10/11 x64
+
+**[Скачать AutoCensor для Windows (ZIP)](https://github.com/DynerGolovach/AutoCensor/releases/latest/download/AutoCensor-Windows-x64.zip)**
+
+Распакуйте **весь** архив в отдельную папку, например `C:\AutoCensor`, и запустите
+`AutoCensor.exe`. Не запускайте EXE из ZIP и не отделяйте его от остальных файлов.
+Устанавливать Python, FFmpeg или CUDA Toolkit не нужно. Оставьте `small` и `auto`:
+модель уже в `models\small`, локальные видео можно обрабатывать без интернета.
+При отсутствии совместимой NVIDIA программа использует процессор.
+Для Twitch, Gemini и первого запуска других моделей нужен интернет.
+Архивы GitHub с названием `Source code` предназначены для разработчиков.
+
 ## Монтаж катки
 
 1. Выберите модель и устройство в главном окне (для GTX 1050 Ti — `small`, `auto`).
