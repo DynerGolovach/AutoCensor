@@ -54,7 +54,7 @@ def stream(path, spans, muted, vertical, webcam, stop, events, chat=None):
                     "-t",str(group[-1][1]-start),"-threads","3","-i",str(path),
                     "-filter_complex_threads","3","-filter_complex",
                     twitch_chat.overlay(montage._graph(group,muted,vertical,True,webcam),chat,group,vertical,temp.name),
-                    "-map","[out]","-map","[sound]","-r","24","-pix_fmt","rgb24",
+                     "-map","[out]","-map","[sound]","-pix_fmt","rgb24",
                     "-c:v","rawvideo","-threads:v","2","-c:a","pcm_s16le","-ar","48000",
                     "-ac","2","-f","nut","pipe:1"]
             with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
@@ -222,16 +222,12 @@ class Player(tk.Frame):
         return "break"
 
     def tick(self):
+        latest = None
         while not self.events.empty():
             kind,data = self.events.get_nowait()
             if kind=="frame":
-                seconds,image = data
+                seconds,latest = data
                 self.position = min(self.total,self.base+seconds)
-                w,h = self.canvas.winfo_width(),self.canvas.winfo_height()
-                image.thumbnail((max(1,w),max(1,h)))
-                self.photo = ImageTk.PhotoImage(image,master=self.canvas)
-                self.canvas.coords(self.picture,w//2,h//2)
-                self.canvas.itemconfigure(self.picture,image=self.photo)
             elif kind=="silent":
                 self.info.configure(text=self.info["text"]+"   ·   Нет аудиоустройства")
             elif kind=="error":
@@ -240,9 +236,20 @@ class Player(tk.Frame):
             else:
                 self.pause()
                 self.position = self.total
-        self.slider.set(self.position)
-        self.timer.configure(text=f"{core.format_timecode(self.position)} / {core.format_timecode(self.total)}")
-        self.job = self.after(20,self.tick)
+        if latest is not None:
+            w,h = self.canvas.winfo_width(),self.canvas.winfo_height()
+            latest.thumbnail((max(1,w),max(1,h)))
+            self.photo = ImageTk.PhotoImage(latest,master=self.canvas)
+            self.canvas.coords(self.picture,w//2,h//2)
+            self.canvas.itemconfigure(self.picture,image=self.photo)
+        if self.position != getattr(self,"shown",None):
+            self.shown = self.position
+            self.slider.set(self.position)
+        text = f"{core.format_timecode(self.position)} / {core.format_timecode(self.total)}"
+        if text != getattr(self,"shown_time",None):
+            self.shown_time = text
+            self.timer.configure(text=text)
+        self.job = self.after(7 if self.playing else 50,self.tick)
 
     def close(self):
         self.pause()

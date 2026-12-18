@@ -29,6 +29,7 @@ class Snow(tk.Canvas):
         self.offset = 0
         self.dirty = True
         self.art_size = None
+        self.resize_job = None
         self.flakes = []
         self.shades = palette("#514e46", "#fffbe8")
         self.gold = palette("#665122", "#ffdf74")
@@ -62,6 +63,14 @@ class Snow(tk.Canvas):
 
     def _resize(self, event):
         self.width, self.height = event.width, event.height
+        if self.banner:
+            return
+        if self.resize_job:
+            self.after_cancel(self.resize_job)
+        self.resize_job = self.after(95,self._finish_resize)
+
+    def _finish_resize(self):
+        self.resize_job = None
         self.dirty = True
 
     def _landscape(self):
@@ -116,29 +125,32 @@ class Snow(tk.Canvas):
                                  x+d,y+4), fill=fill)
             self.ridges.append(ridge.resize((self.width+48, self.height), Image.Resampling.LANCZOS))
         self.delete("art")
-        self.photo = ImageTk.PhotoImage(self.sky, master=self)
-        self.create_image(0, 0, anchor="nw", image=self.photo, tags="art")
+        # Tk перемещает готовые слои, не копируя всё изображение через Python.
+        self.layers = []
+        for image in [self.sky,*self.ridges]:
+            photo = ImageTk.PhotoImage(image,master=self)
+            item = self.create_image(0,0,anchor="nw",image=photo,tags="art")
+            self.layers.append((item,photo))
+        del self.sky,self.ridges
         self._compose()
         self.tag_raise("snow")
 
     def _compose(self):
-        image = self.sky.copy()
-        for i, layer in enumerate(self.ridges):
-            image.paste(layer, (-24-round(self.offset*(i+1)*4), 0), layer)
-        self.photo.paste(image)
+        for i,(item,_) in enumerate(self.layers[1:],1):
+            self.coords(item,-24-round(self.offset*i*4),0)
 
     def paint(self, t, enabled):
         if self.width <= 1 or self.height <= 1:
             return
         w, h = self.width, self.height
         if self.dirty:
-            if not self.banner and self.art_size != (w, h):
+            if not self.banner and self.resize_job is None and self.art_size != (w, h):
                 self._landscape()
             self.dirty = False
         if not enabled:
             return
         px, py = self.pointer or (-1000, -1000)
-        if not self.banner:
+        if not self.banner and self.art_size and not self.resize_job:
             target = 2*px/w-1 if self.pointer else 0
             delta = (target - self.offset)*.18
             if abs(delta) > .002:

@@ -246,7 +246,11 @@ def _graph(group, muted, vertical, preview, webcam=None):
         chain += f",afade=t=in:d=0.005,afade=t=out:st={max(0,end-start-.005):.4f}:d=0.005"
         filters.append(chain+f"[a{i}]")
         inputs.append(f"[v{i}][a{i}]")
-    filters.append("".join(inputs)+f"concat=n={len(group)}:v=1:a=1[picture][sound]")
+    video = "source_fps" if preview else "picture"
+    filters.append("".join(inputs)+f"concat=n={len(group)}:v=1:a=1[{video}][sound]")
+    if preview:
+        # Снижаем частоту до размытия, наложения чата и масштабирования.
+        filters.append("[source_fps]fps=30[picture]")
     if vertical:
         w,h = (360,640) if preview else (1080,1920)
         if webcam:

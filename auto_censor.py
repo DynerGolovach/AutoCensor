@@ -717,7 +717,9 @@ class AutoCensorApp:
             h = 2 + (10 if self.processing else 5) * abs(math.sin(phase + i*.75))
             self.meter.coords(bar, 3+i*5, 14-h, 3+i*5, 14+h)
         fast = now < self.fast_until or self.edges != self.edge_target or abs(remaining) > .05
-        delay = (33 if fast else 80 if self.processing else 60) if self.effects else 120
+        # Учитываем время отрисовки и дискретность таймеров Windows.
+        period = .014 if fast else .045 if self.processing else .030
+        delay = max(2,round(1000*(period-time.monotonic()+now))) if self.effects else 80
         self.root.after(delay, self._animate)
 
     def _build_right_panel(self, right: tk.Frame) -> None:
@@ -1083,7 +1085,7 @@ class AutoCensorApp:
         if self.closing:
             return
         try:
-            deadline = time.monotonic() + .012
+            deadline = time.monotonic() + .005
             while time.monotonic() < deadline:
                 kind, payload = self.ui_queue.get_nowait()
                 if kind == "progress":
