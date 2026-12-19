@@ -1,4 +1,5 @@
 import io
+import base64
 import json
 import tempfile
 import threading
@@ -9,9 +10,25 @@ from unittest.mock import patch
 from highlights import Clip
 import twitch_chat
 import video_titles
+import thumbnails
+from PIL import Image
 
 
 class PublishingTests(unittest.TestCase):
+    @patch("thumbnails.urllib.request.urlopen")
+    def test_thumbnail_keeps_key_out_of_prompt_and_saves_png(self,send):
+        image = io.BytesIO()
+        Image.new("RGB",(96,54),"gold").save(image,"PNG")
+        part = {"inlineData":{"mimeType":"image/png","data":base64.b64encode(image.getvalue()).decode()}}
+        send.return_value = io.BytesIO(json.dumps({"candidates":[{"content":{"parts":[part]}}]}).encode())
+        with tempfile.TemporaryDirectory() as folder:
+            path = thumbnails.generate("Финал матча","test-secret",Path(folder))
+            with Image.open(path) as result:
+                self.assertEqual((result.size,result.format),((1280,720),"PNG"))
+        request = send.call_args.args[0]
+        self.assertNotIn("test-secret",request.full_url+request.data.decode())
+        self.assertIn("Финал матча",json.loads(request.data)["contents"][0]["parts"][0]["text"])
+
     def test_wrap_and_pages_keep_text(self):
         body = "Фраза с пробелами и оченьдлиннымсловомбезпробелов " * 3
         rows = [[0,"Зритель",body]]

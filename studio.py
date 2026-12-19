@@ -6,6 +6,7 @@ import queue
 import threading
 import tkinter as tk
 from preview import Player
+from navigation import Shimmer
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -28,6 +29,7 @@ class Studio(tk.Frame):
     def __init__(self, app):
         self.nav = app.nav
         super().__init__(self.nav.host)
+        Shimmer(self,app)
         self.configure(bg=BG, padx=16, pady=6 if self.winfo_screenheight()<=800 else 14)
         self.accent = app.settings.accent
         self.busy = False
@@ -97,6 +99,7 @@ class Studio(tk.Frame):
         self.button(head,"Названия · 10 + 10",lambda:publishing.titles(self)).pack(side="left",padx=10)
         self.chat_btn = self.button(head,"Чат Twitch",lambda:self.camera(chat=True))
         self.chat_btn.pack(side="left")
+        self.button(head,"Обложка ИИ",lambda:self.nav.covers.show(self)).pack(side="left",padx=8)
         self.button(head,"Открыть папку",self.open_folder).pack(side="right")
         self.camera_btn = self.button(head,"Веб-камера Shorts",self.camera)
         self.camera_btn.pack(side="right",padx=8)
@@ -129,7 +132,7 @@ class Studio(tk.Frame):
         wide(checkbox,9)
         wide(self.label(left,"03    Отбор моментов",True),10)
         wide(self.field(left,self.mode,("Проверить моменты","Автомонтаж и экспорт")),11)
-        wide(self.label(left,"Ключ Gemini · отправить текст в Google"),12,1)
+        wide(self.label(left,"Gemini · речь и признаки игры в Google"),12,1)
         key_box = self.field(left,self.key,show="•")
         wide(key_box,13)
         key_box.bind("<Control-KeyPress>",self.paste_field)

@@ -49,6 +49,7 @@ class Appearance:
     intro: bool = True
     sound: bool = True
     photo: bytes = b""
+    gradient: bool = True
 
     @classmethod
     def load(cls, path: Path):
@@ -57,7 +58,7 @@ class Appearance:
             if not isinstance(data, dict):
                 return cls()
             accent = data.get("accent")
-            flags = {key: data[key] for key in ("effects", "snow", "intro", "sound")
+            flags = {key: data[key] for key in ("effects", "snow", "intro", "sound", "gradient")
                      if isinstance(data.get(key), bool)}
             if isinstance(accent, str) and re.fullmatch(r"#[a-fA-F0-9]{6}", accent):
                 flags["accent"] = readable(accent)
@@ -126,7 +127,8 @@ class AppearanceDialog(tk.Frame):
         self.custom.pack(side="right")
         self.options = {}
         for i, (name, title) in enumerate((("effects", "Анимации"), ("snow", "Снег"),
-                                           ("intro", "Заставка"), ("sound", "Звук заставки"))):
+                                           ("intro", "Заставка"), ("sound", "Звук заставки"),
+                                           ("gradient","Перелив фона"))):
             flag = tk.BooleanVar(self, value=getattr(settings, name))
             self.options[name] = flag
             tk.Checkbutton(self, text=title, variable=flag, anchor="w", bg="#161616",
@@ -134,9 +136,9 @@ class AppearanceDialog(tk.Frame):
                            selectcolor="#292929", font=("Segoe UI", 10), cursor="hand2").grid(
                                row=5+i//2, column=i%2, sticky="ew")
         ttk.Button(self, text="Отмена", command=self.destroy).grid(
-            row=7, column=0, sticky="ew", padx=(0, 5), pady=(18, 0))
+            row=8, column=0, sticky="ew", padx=(0, 5), pady=(18, 0))
         self.save_btn = ttk.Button(self,text="Сохранить",command=self.commit,style="Accent.TButton")
-        self.save_btn.grid(row=7, column=1, sticky="ew", padx=(5, 0), pady=(18, 0))
+        self.save_btn.grid(row=8, column=1, sticky="ew", padx=(5, 0), pady=(18, 0))
         self.set_photo(self.photo)
 
     def choose_photo(self):

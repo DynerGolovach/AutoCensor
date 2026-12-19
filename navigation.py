@@ -1,9 +1,41 @@
 """Навигация в одном окне и масштабируемые фоны кнопок ttk."""
+import math
 import time
 import tkinter as tk
 from tkinter import ttk
 
 from PIL import Image, ImageDraw, ImageTk
+from thumbnails import Covers
+
+
+class Shimmer(tk.Canvas):
+    """Движение готовой текстуры за краями панелей, без пересборки картинки."""
+    def __init__(self,parent,app):
+        super().__init__(parent,bg="#090909",highlightthickness=0,bd=0)
+        self.app = app
+        self.place(x=0,y=0,relwidth=1,relheight=1,bordermode="outside")
+        self.size = None
+        self.item = self.create_image(0,0,anchor="nw")
+        self.after(100,self.paint)
+
+    def paint(self):
+        moving = self.app.settings.gradient
+        if self.winfo_viewable() and self.app.nav.current is self.master:
+            w,h = self.winfo_width(),self.winfo_height()
+            if w>1 and h>1 and self.size!=(w,h):
+                self.size = w,h
+                tile = Image.new("RGB",(256,32))
+                tile.putdata([(9+int(137*v),9+int(101*v),9+int(4*v))
+                              for y in range(32) for x in range(256)
+                              for v in [(0.5+0.5*math.sin(x*math.pi/64+y*.072))**2]])
+                self.texture = ImageTk.PhotoImage(tile.resize((2*w,h),Image.Resampling.BILINEAR),master=self)
+                self.itemconfigure(self.item,image=self.texture)
+            phase = time.monotonic()*.58 if moving else 0
+            x = -round(w*(.5+.49*math.sin(phase)))
+            if x!=getattr(self,"offset",None):
+                self.coords(self.item,x,0)
+                self.offset = x
+        self.after(75 if moving and self.winfo_viewable() else 500,self.paint)
 
 
 def round_buttons(root, style, name, colors):
@@ -41,6 +73,7 @@ class Navigation:
         self.host = tk.Frame(root,bg=bg)
         self.host.pack(fill="both",expand=True)
         self.home = tk.Frame(self.host,bg=bg,padx=22,pady=10)
+        Shimmer(self.home,app)
         self.home.pack(fill="both",expand=True)
         self.current = self.home
         self.studio = None
@@ -53,6 +86,7 @@ class Navigation:
         self.back_btn = button("←  Назад",self.back)
         self.home_btn = button("⌂  Домой",self.go_home)
         self.next_btn = button("Монтаж  →",app._open_studio)
+        self.covers = Covers(self,bar)
         self.caption = tk.Label(bar,bg=bg,fg="#bbbbbb",font=("Segoe UI Semibold",10))
         self.caption.pack(side="right",padx=8)
         self.indicator = tk.Frame(bar,height=2,bg=app.settings.accent)

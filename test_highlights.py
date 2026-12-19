@@ -1,6 +1,7 @@
 import io
 import json
 import threading
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -12,6 +13,25 @@ from highlights import Analysis, Clip, features, montage_ranges, parse_time, sel
 
 
 class GeminiTests(unittest.TestCase):
+    @patch("highlights.urllib.request.urlopen")
+    def test_ai_can_select_a_new_silent_moment_and_cache_it(self,send):
+        response = [{"second":65,"score":99,"reason":"Удачный сейв"}]
+        send.return_value = io.BytesIO(json.dumps({"candidates":[{"content":{"parts":[
+            {"text":json.dumps(response)}]}}]}).encode())
+        data = Analysis(120,[],[10]*120,[0]*240,[50]*240,[[0]*57 for _ in range(240)])
+        data.hud[130][0] = 1
+        with tempfile.TemporaryDirectory() as d:
+            def choose(key):
+                clips,shorts,_ = select_clips(data,10,20,Path(d),key,threading.Event(),lambda _:None)
+                return any(c.selected and c.start<=65<c.end for c in clips),shorts[0]
+            self.assertFalse(choose("")[0])
+            picked,short = choose("test")
+            self.assertTrue(picked and short.start<=65<short.end)
+            self.assertTrue(choose("test")[0])
+            send.assert_called_once()
+            prompt = json.loads(send.call_args.args[0].data)["contents"][0]["parts"][0]["text"]
+            self.assertIn('"65": ["", 100,',prompt)
+
     @patch("highlights.urllib.request.urlopen")
     def test_check_key_is_only_in_header(self, send):
         send.return_value = io.BytesIO(json.dumps({"candidates":[{"content":{}}]}).encode())
@@ -35,6 +55,16 @@ class GeminiTests(unittest.TestCase):
 
 
 class EditingTests(unittest.TestCase):
+    def test_quiet_kill_survives_pause_and_keeps_reaction(self):
+        data = Analysis(120,[(66,67,"жду"),(90,91,"да")],[10]*120,
+                        [0]*240,[50]*240,[[0]*57 for _ in range(240)])
+        data.hud[152][0] = 1
+        for row in data.hud[160:]:
+            row[29] = row[42] = 255
+        clips,_,protected = select_clips(data,15,20,Path("."),"",threading.Event(),print)
+        cuts = montage_ranges(clips,data.words,protected,.85)
+        self.assertTrue(any(a<=76 and b>=85 for a,b in cuts))
+
     def test_switching_portrait_and_hp_does_not_make_a_fight(self):
         data = Analysis(60,[],[10]*60,[0]*120,[48]*120,[[0]*57 for _ in range(120)])
         data.motion[58:64] = [70]*6

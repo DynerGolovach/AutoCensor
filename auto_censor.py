@@ -1263,6 +1263,11 @@ class AutoCensorApp:
             if worker and worker.is_alive():
                 worker.join(timeout=2.5)
         self.closing = True
+        if self.nav.covers.busy:
+            # Окно закрывается сразу. Даём запросу закончиться и показать уведомление.
+            self.nav.covers.exiting = True
+            self.root.withdraw()
+            return
         self.root.destroy()
 
 
