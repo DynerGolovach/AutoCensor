@@ -519,15 +519,19 @@ class Studio(tk.Frame):
 
     def draw(self):
         self.timeline.delete("all")
-        self.summary.set("")
+        self.markers = []
         if not self.analysis:
+            self.summary.set("")
             return
-        selected = [c for c in self.groups[self.tab] if c.selected]
-        self.summary.set(f"{len(selected)} эп.   ·   {core.format_timecode(sum(c.end-c.start for c in selected))}")
+        self.update_summary()
         scale = self.timeline.winfo_width()/self.analysis.duration
         for c in self.groups[self.tab]:
-            self.timeline.create_rectangle(c.start*scale,3,c.end*scale,21,outline=FIELD,
-                                           fill=self.accent if c.selected else "#424242")
+            self.markers.append(self.timeline.create_rectangle(c.start*scale,3,c.end*scale,21,outline=FIELD,
+                                           fill=self.accent if c.selected else "#424242"))
+
+    def update_summary(self):
+        selected = [c for c in self.groups[self.tab] if c.selected]
+        self.summary.set(f"{len(selected)} эп.   ·   {core.format_timecode(sum(c.end-c.start for c in selected))}")
 
     def seek(self,event):
         if self.analysis and not self.busy:
@@ -560,7 +564,8 @@ class Studio(tk.Frame):
             c = self.groups[self.tab][i]
             c.selected = not c.selected
             self.update_row(i,c)
-            self.draw()
+            self.timeline.itemconfigure(self.markers[i],fill=self.accent if c.selected else "#424242")
+            self.update_summary()
 
     def toggle_all(self):
         clips = self.groups[self.tab]

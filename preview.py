@@ -32,9 +32,71 @@ def remaining(spans, position):
     return []
 
 
-def stream(path, spans, muted, vertical, webcam, stop, events, chat=None):
+def _decode(path, group, muted, vertical, webcam, stop, packets, chat, elapsed):
+    """Декодирование на опережение. Очередь ограничена, в памяти только YUV и PCM."""
+    def send(item):
+        while not stop.is_set():
+            try:
+                packets.put(item,timeout=.05)
+                return True
+            except queue.Full:
+                pass
+        return False
+    try:
+        with tempfile.TemporaryDirectory() as folder:
+            if stop.is_set():
+                return
+            start = group[0][0]
+            args = [core.find_tool("ffmpeg"),"-nostdin","-loglevel","error","-ss",str(start),
+                    "-t",str(group[-1][1]-start),"-threads","3","-i",str(path),
+                    "-filter_complex_threads","3","-filter_complex",
+                    twitch_chat.overlay(montage._graph(group,muted,vertical,True,webcam),chat,group,vertical,folder),
+                    "-map","[out]","-map","[sound]","-pix_fmt","yuv420p",
+                    "-c:v","rawvideo","-threads:v","2","-c:a","pcm_s16le","-ar","48000",
+                    "-ac","2","-f","nut","pipe:1"]
+            with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                                  **core._popen_kwargs()) as proc:
+                try:
+                    with av.open(_LivePipe(proc.stdout),format="nut",options={"analyzeduration":"100000",
+                                                                 "probesize":"32768"}) as media:
+                        origin = None
+                        for frame in media.decode():
+                            if origin is None:
+                                origin = frame.time
+                            if not send((elapsed+frame.time-origin,frame)):
+                                return
+                    if proc.wait():
+                        raise ValueError("FFmpeg не смог прочитать эпизод")
+                finally:
+                    if proc.poll() is None:
+                        proc.kill()
+        send(None)
+    except Exception as exc:
+        send(exc)
+
+
+def stream(path, spans, muted, vertical, webcam, stop, events, chat=None, paused=None):
+    # Не больше двух декодеров. Следующий стартует, когда до склейки остаётся
+    # не более двух секунд, и не блокирует чтение первого.
+    groups = iter(montage._batches(spans))
+    workers = []
+    elapsed = 0.
+    def prepare():
+        nonlocal elapsed
+        group = next(groups,None)
+        if group is None:
+            return False
+        packets = queue.Queue(maxsize=96)
+        args = path,group,muted,vertical,webcam,stop,packets,chat,elapsed
+        worker = threading.Thread(target=_decode,args=args,daemon=True)
+        elapsed += sum(b-a for a,b in group)
+        worker.start()
+        workers.append((worker,packets,elapsed))
+        return True
+    if not prepare():
+        events.put(("end",None))
+        return
     audio = None
-    temp = tempfile.TemporaryDirectory()
     try:
         try:
             import sounddevice as sd
@@ -45,56 +107,56 @@ def stream(path, spans, muted, vertical, webcam, stop, events, chat=None):
             if audio:
                 audio.close()
             audio = None
-        elapsed = 0.
-        for group in montage._batches(spans):
-            if stop.is_set():
+        clock = None
+        more = True
+        while not stop.is_set():
+            worker,packets,end = workers[0]
+            try:
+                packet = packets.get(timeout=.05)
+            except queue.Empty:
+                if not worker.is_alive() and packets.empty() and not stop.is_set():
+                    raise ValueError("Декодер остановился до конца эпизода")
+                continue
+            if packet is None:
+                workers.pop(0)
+                if workers or (more and prepare()):
+                    continue
+                events.put(("end",None))
                 return
-            start = group[0][0]
-            args = [core.find_tool("ffmpeg"),"-nostdin","-loglevel","error","-ss",str(start),
-                    "-t",str(group[-1][1]-start),"-threads","3","-i",str(path),
-                    "-filter_complex_threads","3","-filter_complex",
-                    twitch_chat.overlay(montage._graph(group,muted,vertical,True,webcam),chat,group,vertical,temp.name),
-                     "-map","[out]","-map","[sound]","-pix_fmt","rgb24",
-                    "-c:v","rawvideo","-threads:v","2","-c:a","pcm_s16le","-ar","48000",
-                    "-ac","2","-f","nut","pipe:1"]
-            with subprocess.Popen(args,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
-                                  **core._popen_kwargs()) as proc:
-                try:
-                    with av.open(_LivePipe(proc.stdout),format="nut",options={"analyzeduration":"100000",
-                                                                 "probesize":"32768"}) as media:
-                        clock = None
-                        for frame in media.decode():
-                            if stop.is_set():
-                                return
-                            if clock is None:
-                                origin = frame.time
-                                clock = time.monotonic()-origin
-                            if isinstance(frame,av.AudioFrame):
-                                if audio:
-                                    audio.write(bytes(frame.planes[0])[:frame.samples*4])
-                                continue
-                            delay = clock+frame.time-time.monotonic()
-                            if delay < -.25:
-                                clock -= delay
-                            if stop.wait(max(0,delay)):
-                                return
-                            if events.qsize()<3:
-                                events.put(("frame",(elapsed+frame.time-origin,frame.to_image())))
-                    if proc.wait():
-                        raise ValueError("FFmpeg не смог прочитать эпизод")
-                finally:
-                    if proc.poll() is None:
-                        proc.kill()
-            elapsed += sum(b-a for a,b in group)
-        events.put(("end",None))
+            if isinstance(packet,Exception):
+                raise packet
+            seconds,frame = packet
+            if more and len(workers)==1 and end-seconds<=2:
+                more = prepare()
+            if paused is not None and paused.is_set():
+                while paused.is_set():
+                    if stop.wait(.015):
+                        return
+                clock = None
+            if clock is None:
+                clock = time.monotonic()-seconds
+            if isinstance(frame,av.AudioFrame):
+                if audio:
+                    audio.write(bytes(frame.planes[0])[:frame.samples*4])
+                continue
+            delay = clock+seconds-time.monotonic()
+            if delay < -.25:
+                clock -= delay
+            if stop.wait(max(0,delay)):
+                return
+            if events.qsize()<3:
+                events.put(("frame",(seconds,frame.to_image())))
     except Exception as exc:
         events.put(("error",str(exc)))
     finally:
-        temp.cleanup()
         if audio:
             if stop.is_set():
                 audio.abort()
             audio.close()
+        if workers:
+            stop.set()
+            for worker,_,_ in workers:
+                worker.join(timeout=2)
 
 
 def check_preview(path):
@@ -138,6 +200,7 @@ class Player(tk.Frame):
         self.muted,self.vertical,self.webcam = muted,vertical,webcam
         self.chat = chat
         self.stop = threading.Event()
+        self.paused = threading.Event()
         self.raw = False
         self.playing = False
         self.dragging = False
@@ -182,6 +245,7 @@ class Player(tk.Frame):
 
     def pause(self):
         self.stop.set()
+        self.paused.clear()
         self.events = queue.Queue()
         self.playing = False
         self.play.configure(text="▶ Играть")
@@ -196,13 +260,20 @@ class Player(tk.Frame):
         self.play.configure(text="Ⅱ Пауза")
         self.playing = True
         self.stop = threading.Event()
+        self.paused = threading.Event()
         threading.Thread(target=stream,args=(self.path,remaining(self.spans,self.position),
                          [] if self.raw else self.muted,self.vertical and not self.raw,
-                         self.webcam,self.stop,self.events,None if self.raw else self.chat),daemon=True).start()
+                         self.webcam,self.stop,self.events,None if self.raw else self.chat,self.paused),daemon=True).start()
 
     def toggle(self):
         if self.playing:
-            self.pause()
+            self.paused.set()
+            self.playing = False
+            self.play.configure(text="▶ Играть")
+        elif self.paused.is_set():
+            self.paused.clear()
+            self.playing = True
+            self.play.configure(text="Ⅱ Пауза")
         else:
             self.seek(0 if self.position>=self.total else self.position)
         return "break"

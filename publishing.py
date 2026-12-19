@@ -48,6 +48,9 @@ def chat_editor(app,image):
         except Exception:
             messagebox.showerror("Чат","Не удалось прочитать JSON чата.",parent=win)
     def apply():
+        if pending[0]:
+            win.after_cancel(pending[0])
+            redraw()
         try:
             if removed and source.with_suffix(".chat.json").is_file():
                 marker.parent.mkdir(exist_ok=True)
@@ -79,18 +82,24 @@ def chat_editor(app,image):
     bar = tk.Frame(win,bg=win["bg"])
     bar.pack(fill="x")
     scales = []
+    pending = [None]
+    def schedule(_):
+        if pending[0]:
+            win.after_cancel(pending[0])
+        pending[0] = win.after(60,redraw)
     for title,lo,hi in (("Ширина, %",15,98),("Шрифт",22,68),("Строки",1,10)):
         s = tk.Scale(bar,label=title,from_=lo,to=hi,length=172,orient="horizontal",bg=win["bg"],
                      fg="white",highlightthickness=0,troughcolor="#303030",activebackground=app.accent)
         s.pack(side="left",padx=(0,8))
-        s.bind("<B1-Motion>",lambda _:win.after_idle(redraw))
-        s.bind("<ButtonRelease-1>",lambda _:win.after_idle(redraw))
-        s.bind("<KeyRelease>",lambda _:win.after_idle(redraw))
+        s.configure(command=schedule)
         scales.append(s)
     ttk.Button(bar,text="Применить",style="Accent.TButton",command=apply).pack(side="right")
     hint = tk.StringVar(win)
     app.label(win,"",textvariable=hint).pack(fill="x")
     def redraw():
+        if pending[0]:
+            win.after_cancel(pending[0])
+            pending[0] = None
         i = tab.get()
         w,h = canvas.frame.width(),canvas.frame.height()
         x0,y0 = (720-w)//2,(414-h)//2
@@ -129,11 +138,18 @@ def chat_editor(app,image):
         canvas.create_rectangle(a,b,a+width*w,b+height*h/rh,outline=app.accent if enabled.get() else "gray",
                                 width=1,tags="chat")
     def switch():
+        if pending[0]:
+            # Значения ползунков ещё относятся к предыдущей вкладке.
+            previous = 1-tab.get()
+            width,size,n = [s.get() for s in scales]
+            layouts[previous][3:] = [width/100,size,n]
         i = tab.get()
         active,x,y,width,size,n = layouts[i]
         enabled.set(active)
         for s,value in zip(scales,(round(width*100),size,n)):
+            s.configure(command="")
             s.set(value)
+            s.configure(command=schedule)
         if i:
             bg = image.resize((230,408)).filter(ImageFilter.GaussianBlur(12))
             front = image.copy()
@@ -151,10 +167,16 @@ def chat_editor(app,image):
         x,y = layouts[tab.get()][1:3]
         anchor[:] = [e.x,e.y,x,y]
     def drag(e):
-        if anchor:
+        if anchor and not removed:
             a,b,x,y = anchor
-            layouts[tab.get()][1:3] = [x+(e.x-a)/canvas.frame.width(),y+(e.y-b)/canvas.frame.height()]
-            redraw()
+            i = tab.get()
+            _,old_x,old_y,width,size,n = layouts[i]
+            w,h = canvas.frame.width(),canvas.frame.height()
+            height = twitch_chat.geometry(size,n)[2]/(1920 if i else 1080)
+            nx = max(0,min(1-width,x+(e.x-a)/w))
+            ny = max(0,min(1-height,y+(e.y-b)/h))
+            layouts[i][1:3] = [nx,ny]
+            canvas.move("chat",(nx-old_x)*w,(ny-old_y)*h)
     canvas.bind("<Button-1>",press)
     canvas.bind("<B1-Motion>",drag)
     switch()

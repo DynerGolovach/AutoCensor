@@ -12,9 +12,11 @@ def round_buttons(root, style, name, colors):
         images = root.button_images = {}
     tiles = []
     for color in colors:
-        image = Image.new("RGB",(84,84),"#101010")
-        ImageDraw.Draw(image).rounded_rectangle((0,0,83,83),radius=36,fill=color)
-        tiles.append(image.resize((21,21),Image.Resampling.LANCZOS))
+        # ttk повторяет центр фоновой картинки плитками, а не растягивает.
+        # Широкая середина позволяет нарисовать кнопку за один-два прохода.
+        image = Image.new("RGB",(1024,256),"#101010")
+        ImageDraw.Draw(image).rounded_rectangle((0,0,1023,255),radius=36,fill=color)
+        tiles.append(image.resize((256,64),Image.Resampling.LANCZOS))
     if name in images:
         for old,new in zip(images[name],tiles):
             old.paste(new)
@@ -23,7 +25,8 @@ def round_buttons(root, style, name, colors):
         ImageTk.PhotoImage(tile,master=root) for tile in tiles]
     element = "Rounded"+name
     style.element_create(element,"image",normal,("disabled",disabled),
-                         ("pressed",pressed),("active",hover),border=10,padding=0,sticky="nsew")
+                         ("pressed",pressed),("active",hover),border=10,padding=0,
+                         width=21,height=21,sticky="nsew")
     style.layout(name,[(element,{"sticky":"nsew","children":[
         ("Button.padding",{"sticky":"nsew","children":[
             ("Button.label",{"sticky":"nsew"})]})]})])
@@ -52,6 +55,7 @@ class Navigation:
         self.next_btn = button("Монтаж  →",app._open_studio)
         self.caption = tk.Label(bar,bg=bg,fg="#bbbbbb",font=("Segoe UI Semibold",10))
         self.caption.pack(side="right",padx=8)
+        self.indicator = tk.Frame(bar,height=2,bg=app.settings.accent)
         self.update_bar()
         root.bind("<Alt-Left>",lambda _:self.back())
         root.bind("<Alt-Home>",lambda _:self.go_home())
@@ -77,12 +81,17 @@ class Navigation:
         page.place(**opts)
         page.lift()
         page.focus_set()
+        # Перемещение всей страницы заставляет Windows перерисовывать каждый
+        # дочерний HWND. Анимируем только индикатор перехода на панели.
+        self.indicator.place_forget()
         start = time.monotonic()
         def slide():
             remaining = max(0,1-(time.monotonic()-start)/.18)
-            page.place_configure(x=round((-38 if reverse else 38)*remaining**3))
-            self.job = self.host.after(15,slide) if remaining else None
+            width = 1-remaining**3
+            self.indicator.place(relx=1-width if reverse else 0,rely=1,anchor="sw",relwidth=width)
+            self.job = self.host.after(15,slide) if remaining else self.host.after(90,self.indicator.place_forget)
         if self.app.effects:
+            self.indicator.configure(bg=self.app.settings.accent)
             slide()
 
     def open_panel(self,page,title,close=None,center=True):
@@ -91,7 +100,7 @@ class Navigation:
         self.close_panel = close or page.destroy
         self.show(page,title,center=center)
         def restore(event):
-            if event.widget is page and self.panel is page:
+            if event.widget is page and self.panel is page and self.back_btn.winfo_exists():
                 self.panel = None
                 self.show(self.parent,reverse=True)
         page.bind("<Destroy>",restore,add="+")
