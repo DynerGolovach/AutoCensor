@@ -100,6 +100,7 @@ class Covers:
         self.open.pack(side="left")
         def close():
             self.prompt = text.get("1.0","end-1c")
+            self.nav.app.schedule_save()
             self.panel = None
             panel.destroy()
         self.nav.open_panel(panel,"ИИ   /   Обложка YouTube",close)
@@ -157,7 +158,7 @@ class Covers:
             self.create.configure(state="normal")
             self.open.configure(state="normal" if self.path else "disabled")
             self.paint()
-        if self.exiting or self.root.state()=="iconic":
+        if self.exiting or self.nav.app.closing or self.root.state()=="iconic":
             def notify():
                 ctypes.windll.user32.MessageBoxW(None,message,"AutoCensor  /  "+title,0x10040)
             if self.exiting:

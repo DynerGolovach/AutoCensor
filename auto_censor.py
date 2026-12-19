@@ -30,6 +30,7 @@ from winter_ui import Lights, Snow, palette
 from intro_ui import Intro, portrait
 from studio import Studio
 from navigation import Navigation, round_buttons
+from preferences import Preferences, valid
 from appearance import Appearance, AppearanceDialog
 from PIL import ImageTk
 
@@ -126,6 +127,10 @@ class AutoCensorApp:
         self.cancel_event = threading.Event()
         self.processing = False
         self.closing = False
+        self.exit_dialog = None
+        self.save_job = None
+        self.preferences = Preferences()
+        self.save_dir = self.preferences.data.get("save_dir","")
         self.last_output: Path | None = None
         self.last_source_dir: Path | None = None
         self.hit_count = 0
@@ -137,13 +142,19 @@ class AutoCensorApp:
         self.open_start_var = tk.StringVar(value="0")
         self.open_end_var = tk.StringVar(value="0")
         self.filter_var = tk.StringVar(value="Только мат")
+        self.saved_vars = {name:getattr(self,name) for name in
+                           ("model_var","device_var","open_start_var","open_end_var","filter_var")}
+        self.preferences.restore(self.saved_vars)
+        directory = self.preferences.data.get("input_dir")
+        if isinstance(directory,str) and directory:
+            self.last_source_dir = Path(directory)
         self.status_var = tk.StringVar(value="Готов к работе")
         self.percent_var = tk.StringVar(value="0%")
         self.hits_count_var = tk.StringVar(value="0")
         self.elapsed = tk.StringVar(value="00:00")
         self.target_progress = 0.0
         self.started = time.monotonic()
-        self.edges = (0.0, 0.0)
+        self.edges = self._read_settings()
         self.edge_target = self.edges
         self.effects = self.settings.effects
         self.scene_time = 0.0
@@ -173,6 +184,13 @@ class AutoCensorApp:
                 pass
         self.lights = Lights(root)
         self.nav = Navigation(self,BG)
+        saved = self.preferences.data
+        if isinstance(saved.get("cover_prompt"),str):
+            self.nav.covers.prompt = saved["cover_prompt"]
+        if isinstance(saved.get("cover_dir"),str) and saved["cover_dir"]:
+            self.nav.covers.folder = Path(saved["cover_dir"])
+        for var in self.saved_vars.values():
+            var.trace_add("write",self.schedule_save)
         self._build_ui()
         self._refresh_appearance()
         self._refresh_dictionary_info()
@@ -182,11 +200,52 @@ class AutoCensorApp:
         self.root.configure(bg=BG)
         self.root.protocol("WM_DELETE_WINDOW", self._on_close)
         self._center_window()
+        size = saved.get("window")
+        if isinstance(size,list) and len(size)==2 and all(type(n) is int and n>0 for n in size):
+            w,h = min(size[0],root.winfo_screenwidth()-32),min(size[1],root.winfo_screenheight()-78)
+            root.geometry(f"{w}x{h}+{max(0,(root.winfo_screenwidth()-w)//2)}+{max(0,(root.winfo_screenheight()-h)//2-12)}")
+        if saved.get("maximized") is True:
+            root.bind("<Map>",self.restore_maximized,add="+")
         for key,action in (("<Control-o>",self.browse_btn.invoke),("<Control-Return>",self.start_btn.invoke),
                            ("<Control-Shift-S>",self._save_as)):
             self.root.bind(key,lambda _,fn=action:fn() if self.nav.current is self.nav.home else None)
         self.root.after(20, self._animate)
         self.root.after(100, self._poll_queue)
+
+    def restore_maximized(self,event):
+        if event.widget is self.root and not getattr(self,"restored",False):
+            self.restored = True
+            self.root.after_idle(lambda:self.root.state("zoomed"))
+
+    def schedule_save(self,*_):
+        if self.save_job:
+            self.root.after_cancel(self.save_job)
+        self.save_job = self.root.after(750,self.save_preferences)
+
+    def save_preferences(self):
+        if self.save_job:
+            self.root.after_cancel(self.save_job)
+            self.save_job = None
+        studio = self.nav.studio
+        covers = self.nav.covers
+        values = {name:var.get() for name,var in self.saved_vars.items() if valid(name,var.get())}
+        values.update(input_dir=str(self.last_source_dir or ""),save_dir=self.save_dir,cover_prompt=covers.prompt,
+                      cover_dir=str(covers.folder or ""))
+        if self.root.state()=="normal":
+            values.update(window=[self.root.winfo_width(),self.root.winfo_height()],maximized=False)
+        elif self.root.state()=="zoomed":
+            values["maximized"] = True
+        if studio:
+            values.update(layouts=studio.layouts,webcam=studio.webcam,quality=studio.preferred_quality,
+                          interval=studio.interval,studio_dir=studio.input_dir)
+            if studio.source.get():
+                values["titles"] = [studio.source.get(),studio.streamer,studio.hero,studio.story]
+        try:
+            self.preferences.save(values,studio.key.get().strip() if studio else None)
+            return True
+        except OSError:
+            self._append_log("Не удалось сохранить настройки или защитить ключ Windows.","warn")
+            return False
 
     # ------------------------------------------------------------------
     # Стили
@@ -874,6 +933,7 @@ class AutoCensorApp:
         self.elapsed.set("00:00")
         self.file_entry.xview_moveto(1)
         self.last_source_dir = path.parent
+        self.schedule_save()
         try:
             self.file_info_var.set(f"{path.suffix[1:].upper()}   /   {human_size(path.stat().st_size)}")
         except OSError:
@@ -1155,7 +1215,7 @@ class AutoCensorApp:
         while True:
             selected = filedialog.asksaveasfilename(
                 parent=self.root, title="Сохранить обработанное видео как…",
-                initialdir=str(result.parent), initialfile=result.name,
+                initialdir=self.save_dir or str(result.parent), initialfile=result.name,
                 defaultextension=".mp4", filetypes=[("Видео MP4", "*.mp4")],
                 confirmoverwrite=False,
             )
@@ -1163,6 +1223,7 @@ class AutoCensorApp:
                 self._finish_save(result, "")
                 return
             target = Path(selected)
+            self.save_dir = str(target.parent)
             if target.suffix.lower() != ".mp4":
                 messagebox.showwarning("Формат видео", "Укажите имя файла с расширением .mp4.")
                 continue
@@ -1244,29 +1305,67 @@ class AutoCensorApp:
         self.log_text.configure(state="disabled")
 
     def _on_close(self) -> None:
-        if self.nav.studio and self.nav.studio.busy:
-            if messagebox.askyesno("Монтаж","Остановить текущую задачу?"):
-                self.nav.studio.stop_job()
+        if self.closing or self.exit_dialog is not None:
             return
+        dlg = self.exit_dialog = tk.Toplevel(self.root,bg=PANEL,padx=24,pady=20)
+        dlg.withdraw()
+        dlg.transient(self.root)
+        dlg.title("AutoCensor")
+        dlg.resizable(False,False)
+        previous = self.root.focus_get()
+        text = "Настройки сохранятся. Несохранённые изменения монтажа будут потеряны."
+        if self.processing or (self.nav.studio and self.nav.studio.busy):
+            text = "Текущая обработка будет остановлена. Закрыть программу?"
+        if self.nav.covers.busy:
+            text += "\nСоздание обложки продолжится в фоне."
+        tk.Label(dlg,text="Закрыть AutoCensor?",bg=PANEL,fg=FG,font=("Segoe UI Semibold",15)).pack()
+        tk.Label(dlg,text=text,bg=PANEL,fg=MUTED,font=FONT_UI,wraplength=390).pack(pady=(10,20))
+        def finish(yes=False):
+            dlg.grab_release()
+            dlg.destroy()
+            self.exit_dialog = None
+            if yes:
+                self._exit_confirmed()
+            elif previous and previous.winfo_exists():
+                previous.focus_set()
+        cancel = ttk.Button(dlg,text="Остаться",command=finish,style="Accent.TButton")
+        cancel.pack(side="left",expand=True,fill="x",padx=(0,6))
+        ttk.Button(dlg,text="Выйти",style="Danger.TButton",command=lambda:finish(True)).pack(
+            side="left",expand=True,fill="x",padx=(6,0))
+        dlg.bind("<Escape>",lambda _:finish())
+        dlg.protocol("WM_DELETE_WINDOW",finish)
+        dlg.update_idletasks()
+        x = self.root.winfo_rootx()+(self.root.winfo_width()-dlg.winfo_reqwidth())//2
+        y = self.root.winfo_rooty()+(self.root.winfo_height()-dlg.winfo_reqheight())//2
+        dlg.geometry(f"{x:+d}{y:+d}")
+        dlg.deiconify()
+        dlg.grab_set()
+        cancel.focus_set()
+
+    def _exit_confirmed(self):
         if self.nav.panel is not None:
             self.nav.back()
+        if not self.save_preferences() and not messagebox.askyesno(
+                "Настройки","Не удалось сохранить настройки. Выйти без сохранения?",parent=self.root):
+            return
+        studio = self.nav.studio
+        if studio and studio.busy:
+            studio.stop_job()
         if self.processing:
-            answer = messagebox.askyesno(
-                "Идёт обработка",
-                "Остановить обработку и закрыть программу?",
-            )
-            if not answer:
-                return
             self.cancel_event.set()
             self.status_var.set("Останавливаю…")
-            worker = self.worker
-            if worker and worker.is_alive():
-                worker.join(timeout=2.5)
         self.closing = True
+        self.root.withdraw()
+        self._finish_exit()
+
+    def _finish_exit(self):
+        if ((self.nav.studio and self.nav.studio.busy) or
+                (self.worker and self.worker.is_alive())):
+            self.root.after(100,self._finish_exit)
+            return
         if self.nav.covers.busy:
             # Окно закрывается сразу. Даём запросу закончиться и показать уведомление.
             self.nav.covers.exiting = True
-            self.root.withdraw()
             return
         self.root.destroy()
 

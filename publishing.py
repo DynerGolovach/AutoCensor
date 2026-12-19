@@ -60,6 +60,7 @@ def chat_editor(app,image):
         except OSError:
             messagebox.showwarning("Чат","Не удалось сохранить выбор для следующего открытия видео.",parent=win)
         app.layouts = layouts
+        app.save_settings()
         app.chat = rows
         app.chat_btn.configure(text=f"Чат · {len(rows)}" if rows else "Чат Twitch")
         app.status.set("Чат удалён из монтажа" if removed else "Настройки чата применены")
@@ -194,8 +195,13 @@ def titles(app):
         frame = tk.Frame(top,bg=top["bg"])
         frame.pack(side="left",padx=4,expand=True,fill="x")
         app.label(frame,label).pack(fill="x")
-        field = ttk.Entry(frame,width=(22,22,42)[i],style="Dark.TEntry")
-        field.insert(0,value)
+        variable = tk.StringVar(frame,value)
+        field = ttk.Entry(frame,width=(22,22,42)[i],style="Dark.TEntry",textvariable=variable)
+        field.variable = variable
+        def remember_titles(*_,var=variable,name=("streamer","hero","story")[i]):
+            setattr(app,name,var.get().strip())
+            app.save_settings()
+        variable.trace_add("write",remember_titles)
         field.pack(fill="x")
         fields.append(field)
     choices = {"YouTube · вся нарезка":app.groups[0]}

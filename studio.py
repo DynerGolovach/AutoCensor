@@ -28,6 +28,7 @@ def stamp(seconds):
 class Studio(tk.Frame):
     def __init__(self, app):
         self.nav = app.nav
+        self.save_settings = app.schedule_save
         super().__init__(self.nav.host)
         Shimmer(self,app)
         self.configure(bg=BG, padx=16, pady=6 if self.winfo_screenheight()<=800 else 14)
@@ -41,10 +42,10 @@ class Studio(tk.Frame):
         self.groups = [[], []]
         self.tab = 0
         self.chat = []
-        self.layouts = [[True,.025,.51,.36,34,6],[False,.05,.71,.90,46,5]]
+        self.layouts = app.preferences.layout("layouts",[[True,.025,.51,.36,34,6],[False,.05,.71,.90,46,5]])
         self.streamer = self.hero = self.story = ""
         self.title_cache = {}
-        self.webcam = None
+        self.webcam = app.preferences.layout("webcam",None)
         self.source = tk.StringVar(self, app.source_var.get())
         self.folder = tk.StringVar(self, str(Path(self.source.get()).parent) if self.source.get() else "")
         self.mode = tk.StringVar(self, "Проверить моменты")
@@ -54,17 +55,34 @@ class Studio(tk.Frame):
         self.length = tk.StringVar(self, "45")
         self.pause = tk.StringVar(self, "0.85")
         self.censor = tk.BooleanVar(self, True)
-        self.key = tk.StringVar(self)
+        self.include_chat = tk.BooleanVar(self,False)
+        self.preferred_quality = app.preferences.data.get("quality","")
+        self.interval = app.preferences.data.get("interval",[])
+        self.input_dir = app.preferences.data.get("studio_dir","")
+        variables = {name:getattr(self,name) for name in
+                     ("folder","mode","format","minutes","count","length","pause","censor","include_chat")}
+        app.preferences.restore(variables)
+        app.saved_vars.update(variables)
+        for var in variables.values():
+            var.trace_add("write",app.schedule_save)
+        self.key = tk.StringVar(self,app.preferences.key)
         self.status = tk.StringVar(self, "Выбери запись одной катки")
         self.detail = tk.StringVar(self)
         self.key_status = tk.StringVar(self, "Gemini: локальный режим")
+        if self.key.get():
+            self.key_status.set("Gemini: ключ восстановлен")
+        elif app.preferences.key_error:
+            self.key_status.set("Gemini: введи ключ заново")
         self.key_version = 0
         self.key_timer = None
         self.key.trace_add("write", self.key_changed)
+        self.key.trace_add("write",app.schedule_save)
         self.summary = tk.StringVar(self)
         self.start = tk.StringVar(self, "00:00:00")
         self.end = tk.StringVar(self, "00:00:00")
         self._layout()
+        if self.webcam:
+            self.camera_btn.configure(text="✓ Веб-камера Shorts")
         if self.source.get():
             self.set_source(Path(self.source.get()))
         self.after(80,self.poll)
@@ -256,18 +274,18 @@ class Studio(tk.Frame):
             os.startfile(self.folder.get())
 
     def browse(self):
-        path = filedialog.askopenfilename(parent=self,filetypes=[("Видео","*.mp4 *.mkv *.ts *.mov")])
+        path = filedialog.askopenfilename(parent=self,initialdir=self.input_dir or str(Path.home()/"Videos"),
+                                          filetypes=[("Видео","*.mp4 *.mkv *.ts *.mov")])
         if path:
             self.set_source(Path(path))
 
     def set_source(self,path):
+        self.input_dir = str(path.parent)
         self.source.set(str(path))
         self.path_box.xview_moveto(1)
         if not self.folder.get():
             self.folder.set(str(path.parent))
         self.analysis = None
-        self.webcam = None
-        self.camera_btn.configure(text="Веб-камера Shorts")
         self.groups = [[],[]]
         self.switch(0)
         self.status.set("Запись выбрана")
@@ -281,6 +299,9 @@ class Studio(tk.Frame):
                 self.streamer = streamer if isinstance(streamer,str) else ""
             except Exception:
                 self.detail.set("Не удалось открыть файл чата")
+        saved = self.nav.app.preferences.data.get("titles")
+        if isinstance(saved,list) and len(saved)==4 and saved[0]==str(path) and all(isinstance(s,str) for s in saved):
+            self.streamer,self.hero,self.story = saved[1:]
         self.chat_btn.configure(text=f"Чат · {len(self.chat)}" if self.chat else "Чат Twitch")
 
     def camera(self,chat=False):
@@ -326,6 +347,7 @@ class Studio(tk.Frame):
                 messagebox.showwarning("Веб-камера","Выдели прямоугольник крупнее.",parent=dlg)
                 return
             self.webcam = None if clear else (min(a,c)/w,min(b,d)/h,abs(c-a)/w,abs(d-b)/h)
+            self.save_settings()
             self.camera_btn.configure(text="✓ Веб-камера Shorts" if self.webcam else "Веб-камера Shorts")
             close()
         origin = []
@@ -369,8 +391,16 @@ class Studio(tk.Frame):
             info.update(data)
             note.set(f"{data['streamer']}  ·  {core.format_timecode(data['duration'])}  ·  {data['title']}")
             options.configure(values=list(data["qualities"]))
-            options.current(0)
-            finish.set(stamp(data["duration"]))
+            if self.preferred_quality in data["qualities"]:
+                quality.set(self.preferred_quality)
+            else:
+                options.current(0)
+            if isinstance(self.interval,list) and len(self.interval)==3 and self.interval[0]==data["id"]:
+                begin.set(self.interval[1])
+                finish.set(self.interval[2])
+            else:
+                begin.set("00:00:00")
+                finish.set(stamp(data["duration"]))
             for b in buttons:
                 b.configure(state="normal")
         def fetch():
@@ -398,7 +428,12 @@ class Studio(tk.Frame):
             self.label(trim,text).pack(side="left")
             ttk.Entry(trim,width=13,textvariable=var,style="Dark.TEntry").pack(side="left",expand=True)
         self.label(dialog,"Для полной записи оставь исходные границы.").pack(fill="x")
-        include_chat = tk.BooleanVar(dialog,False)
+        def remember_quality(*_):
+            if quality.get():
+                self.preferred_quality = quality.get()
+                self.save_settings()
+        quality.trace_add("write",remember_quality)
+        include_chat = self.include_chat
         tk.Checkbutton(dialog,text="Скачать и добавить чат к видео",variable=include_chat,
                        bg=CARD,fg=TEXT,selectcolor=FIELD,anchor="w").pack(fill="x",pady=4)
         def download(auto):
@@ -410,6 +445,8 @@ class Studio(tk.Frame):
                 note.set(str(exc))
                 return
             q = quality.get()
+            self.interval = [info["id"],begin.get(),finish.get()]
+            self.save_settings()
             if auto is not None and not self.folder.get() and not self.choose_folder(dialog):
                 return
             folder = Path(self.folder.get())
@@ -686,6 +723,8 @@ class Studio(tk.Frame):
                     self.detail.set(payload)
                 else:
                     self.busy = False
+                    if self.nav.app.closing:
+                        return
                     for w in self.controls:
                         w.configure(state="readonly" if isinstance(w,ttk.Combobox) else "normal")
                     self.stop.grid_remove()
